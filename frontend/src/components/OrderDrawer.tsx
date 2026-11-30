@@ -21,6 +21,7 @@ import type {
   Product,
 } from '../lib/types'
 import LabelDialog from './LabelDialog'
+import NewOrderDialog from './NewOrderDialog'
 import OrderFiles from './OrderFiles'
 import OrderNoteFlagsDialog, { OrderFlagPills } from './OrderFlags'
 import { Alert, Badge, Button, Field, Modal, Spinner, cx, inputClass } from './ui'
@@ -565,6 +566,8 @@ export default function OrderDrawer({
   const [pickerLine, setPickerLine] = useState<OrderLine | null>(null)
   // Which half of the note-and-flags dialog to focus, or null for shut.
   const [annotating, setAnnotating] = useState<'note' | 'flags' | null>(null)
+  // Whether the typed-order form is open over the drawer.
+  const [editing, setEditing] = useState(false)
   const [labelOpen, setLabelOpen] = useState(false)
   const [matching, setMatching] = useState(false)
 
@@ -794,6 +797,31 @@ export default function OrderDrawer({
               </div>
             ) : (
               <>
+                {/* Only where there is something PrintFlow may change. A
+                    polled order's detail belongs to the shop it sold on,
+                    which re-sends it on every poll, so offering an Edit
+                    button on one would be offering to have the work undone. */}
+                {order.editable?.details.allowed ? (
+                  <section className="flex flex-wrap items-center gap-2 rounded-lg bg-white p-3 ring-1 ring-ink-200">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">
+                      Typed by hand
+                    </h3>
+                    <span className="text-xs text-ink-500">
+                      {order.editable.lines.allowed
+                        ? 'Reference, buyer, date, lines and figures can all be corrected.'
+                        : order.editable.lines.reason}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="ml-auto"
+                      onClick={() => setEditing(true)}
+                    >
+                      Edit order
+                    </Button>
+                  </section>
+                ) : null}
+
                 {/* Outside the tabs, because it is the shop's own writing
                     about this order rather than one aspect of it, and
                     because somebody who opened the drawer to read the note
@@ -1066,6 +1094,19 @@ export default function OrderDrawer({
           )
         }}
       />
+
+      {order && editing ? (
+        <NewOrderDialog
+          order={order}
+          onClose={() => setEditing(false)}
+          onCreated={async () => {
+            await load()
+            // The card behind this drawer carries the buyer, the figures
+            // and what is on the order.
+            onChanged()
+          }}
+        />
+      ) : null}
 
       {order && annotating ? (
         <OrderNoteFlagsDialog

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
-import type { Product } from '../lib/types'
+import type { Order, Product } from '../lib/types'
 import { Alert, Badge, Button, Field, Modal, Spinner, cx, inputClass } from './ui'
 
-/** Add an order that did not come from a shop window.
+/** Type in an order that did not come from a shop window, or correct one.
  *
  * A phone call, a market stall, a trade sale, a replacement sent out free.
  * Everything past this point is the same as a polled order — the lines match,
@@ -15,6 +15,17 @@ import { Alert, Badge, Button, Field, Modal, Spinner, cx, inputClass } from './u
  * payload here, so the price has to be typed or the line cannot be invoiced.
  * It is optional rather than required because a replacement sent out free is a
  * real order with nothing to bill, and a zero would say something different.
+ *
+ * **The same form edits one.** Not a second screen that drifts from this one:
+ * what a person is allowed to type when correcting an order is exactly what
+ * they were allowed to type when entering it, and the only difference is what
+ * the shop has since done about it. The server says which parts are still
+ * safe to change and why the rest are not; this greys those out and repeats
+ * the reason, and sends only the parts it was allowed to touch.
+ *
+ * The address is not here on an edit. It has its own editor in the drawer,
+ * because changing it after a label is bought is a different question, and it
+ * is the one field that has to go back to ShipStation on its own.
  */
 
 interface Line {
@@ -96,20 +107,72 @@ function ProductPicker({
   )
 }
 
+/** An order's placed date as the <input type="date"> wants it, in local
+ *  time — the same way `today()` does it, so a date that goes in unchanged
+ *  comes back out unchanged. */
+function asDateInput(iso: string | null): string {
+  if (!iso) return today()
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return today()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** The order's own lines, as rows of this form.
+ *
+ * Top level only: the components a bundle exploded into are the pipeline's
+ * work, not the shop's, and offering them for editing would invite somebody
+ * to correct a thing that is recomputed the moment they save. */
+function linesOf(order: Order): Line[] {
+  const rows = (order.lines ?? [])
+    .filter((line) => line.parent_line_id === null)
+    .map((line) => ({
+      key: nextKey++,
+      product: line.product_id
+        ? ({
+            id: line.product_id,
+            sku: line.sku ?? '',
+            name: line.name ?? '',
+            fulfillment: line.fulfillment ?? 'printed',
+          } as Product)
+        : null,
+      quantity: String(line.quantity),
+      unitPrice: line.unit_price ?? '',
+    }))
+  return rows.length ? rows : [blankLine()]
+}
+
 export default function NewOrderDialog({
   onClose,
   onCreated,
+  order,
 }: {
   onClose: () => void
+  /** Reload whatever is behind this. Called after a create and after a save. */
   onCreated: () => void
+  /** The order being corrected. Absent means a new one is being typed. */
+  order?: Order
 }) {
-  const [reference, setReference] = useState('')
-  const [buyer, setBuyer] = useState('')
-  const [placed, setPlaced] = useState(today())
-  const [lines, setLines] = useState<Line[]>([blankLine()])
-  const [shipping, setShipping] = useState('')
-  const [tax, setTax] = useState('')
-  const [discount, setDiscount] = useState('')
+  const editing = order ?? null
+  // What the server says is still safe to change. Absent on a create, where
+  // everything is, and absent on an order the server did not describe —
+  // treated as allowed either way, because the server checks again anyway
+  // and a form that locked itself on a missing field would be unusable.
+  const can = editing?.editable
+  const canMoney = can?.money.allowed ?? true
+  const canLines = can?.lines.allowed ?? true
+
+  const [reference, setReference] = useState(editing?.order_number ?? '')
+  const [buyer, setBuyer] = useState(editing?.buyer_name ?? '')
+  const [placed, setPlaced] = useState(
+    editing ? asDateInput(editing.placed_at) : today(),
+  )
+  const [lines, setLines] = useState<Line[]>(
+    editing ? linesOf(editing) : [blankLine()],
+  )
+  const [shipping, setShipping] = useState(editing?.shipping_total ?? '')
+  const [tax, setTax] = useState(editing?.tax_total ?? '')
+  const [discount, setDiscount] = useState(editing?.discount_total ?? '')
   const [address, setAddress] = useState({
     name: '',
     first_line: '',
@@ -140,31 +203,53 @@ export default function NewOrderDialog({
 
   const ready = lines.some((l) => l.product) && !busy
 
-  const create = async () => {
+  const typedLines = () =>
+    lines
+      .filter((l) => l.product)
+      .map((l) => ({
+        product_id: l.product!.id,
+        quantity: Number(l.quantity) || 1,
+        unit_price: l.unitPrice.trim() || null,
+      }))
+
+  const save = async () => {
     setBusy(true)
     setError(null)
     try {
-      const filled = Object.fromEntries(
-        Object.entries(address).filter(([, v]) => v.trim()),
-      )
-      await api.post('/api/orders', {
-        order_number: reference.trim() || null,
-        buyer_name: buyer.trim() || null,
-        // Midday rather than midnight, so a date typed here cannot land on the
-        // previous day once it is turned into UTC.
-        placed_at: placed ? new Date(`${placed}T12:00:00`).toISOString() : null,
-        ship_to: Object.keys(filled).length ? filled : null,
-        shipping_total: shipping.trim() || null,
-        tax_total: tax.trim() || null,
-        discount_total: discount.trim() || null,
-        lines: lines
-          .filter((l) => l.product)
-          .map((l) => ({
-            product_id: l.product!.id,
-            quantity: Number(l.quantity) || 1,
-            unit_price: l.unitPrice.trim() || null,
-          })),
-      })
+      if (editing) {
+        // Only the parts this form was allowed to touch. Sending a locked
+        // section back — even unchanged — would be asking the server to
+        // refuse something nobody tried to do.
+        await api.patch(`/api/orders/${editing.id}`, {
+          order_number: reference.trim(),
+          buyer_name: buyer.trim() || null,
+          // Midday rather than midnight, so a date typed here cannot land
+          // on the previous day once it is turned into UTC.
+          placed_at: placed ? new Date(`${placed}T12:00:00`).toISOString() : null,
+          ...(canMoney
+            ? {
+                shipping_total: shipping.trim() || null,
+                tax_total: tax.trim() || null,
+                discount_total: discount.trim() || null,
+              }
+            : {}),
+          ...(canLines ? { lines: typedLines() } : {}),
+        })
+      } else {
+        const filled = Object.fromEntries(
+          Object.entries(address).filter(([, v]) => v.trim()),
+        )
+        await api.post('/api/orders', {
+          order_number: reference.trim() || null,
+          buyer_name: buyer.trim() || null,
+          placed_at: placed ? new Date(`${placed}T12:00:00`).toISOString() : null,
+          ship_to: Object.keys(filled).length ? filled : null,
+          shipping_total: shipping.trim() || null,
+          tax_total: tax.trim() || null,
+          discount_total: discount.trim() || null,
+          lines: typedLines(),
+        })
+      }
       onCreated()
       onClose()
     } catch (err) {
@@ -175,14 +260,26 @@ export default function NewOrderDialog({
   }
 
   return (
-    <Modal open title="New order" onClose={onClose}>
+    <Modal
+      open
+      title={editing ? `Edit order #${editing.order_number}` : 'New order'}
+      onClose={onClose}
+    >
       <p className="mb-3 text-sm text-ink-600">
-        For an order that did not come from Etsy or Wix. It joins the board and
-        goes through the same matching, stock and plate planning as any other.
+        {editing
+          ? 'Typed by hand, so PrintFlow owns it outright and nothing upstream will overwrite a correction.'
+          : 'For an order that did not come from Etsy or Wix. It joins the board and goes through the same matching, stock and plate planning as any other.'}
       </p>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Reference" hint="Blank generates one.">
+        <Field
+          label="Reference"
+          hint={
+            editing
+              ? 'What is written on the box. It has to be something.'
+              : 'Blank generates one.'
+          }
+        >
           <input
             className={inputClass}
             placeholder="M-1001"
@@ -208,7 +305,13 @@ export default function NewOrderDialog({
       </div>
 
       <h3 className="mt-4 text-sm font-semibold text-ink-800">Lines</h3>
-      <div className="mt-1 space-y-2">
+      {canLines ? null : (
+        <p className="mt-1 rounded-md bg-ink-100 px-2 py-1.5 text-xs text-ink-600">
+          {can?.lines.reason} What is on the order can no longer be changed
+          here — the work has already happened.
+        </p>
+      )}
+      <fieldset disabled={!canLines} className={cx('mt-1 space-y-2', !canLines && 'opacity-60')}>
         {lines.map((line, index) => (
           <div
             key={line.key}
@@ -272,10 +375,20 @@ export default function NewOrderDialog({
         <Button size="sm" onClick={() => setLines((was) => [...was, blankLine()])}>
           Add a line
         </Button>
-      </div>
+      </fieldset>
 
       <h3 className="mt-4 text-sm font-semibold text-ink-800">Money</h3>
-      <div className="mt-1 grid gap-3 sm:grid-cols-3">
+      {canMoney ? null : (
+        <p className="mt-1 rounded-md bg-ink-100 px-2 py-1.5 text-xs text-ink-600">
+          {can?.money.reason} Void the invoice, or correct it in QuickBooks —
+          changing the figures here would leave two sets of books that
+          disagree.
+        </p>
+      )}
+      <fieldset
+        disabled={!canMoney}
+        className={cx('mt-1 grid gap-3 sm:grid-cols-3', !canMoney && 'opacity-60')}
+      >
         <Field label="Shipping">
           <input
             className={inputClass}
@@ -303,13 +416,20 @@ export default function NewOrderDialog({
             onChange={(e) => setDiscount(e.target.value)}
           />
         </Field>
-      </div>
+      </fieldset>
       <p className="mt-1 text-xs text-ink-500">
         Items {items.toFixed(2)} · total{' '}
         <span className="font-medium text-ink-800">{total.toFixed(2)}</span>. A
         line with no price is left off the invoice rather than billed at zero.
       </p>
 
+      {editing ? (
+        <p className="mt-4 text-xs text-ink-500">
+          The address is edited on its own, under <strong>Ship to</strong> in
+          the drawer: it is the one field that has to go back to ShipStation
+          by itself, and it cannot change once a label is bought.
+        </p>
+      ) : (
       <details className="mt-4">
         <summary className="cursor-pointer text-sm font-semibold text-ink-800">
           Ship to
@@ -342,6 +462,7 @@ export default function NewOrderDialog({
           ))}
         </div>
       </details>
+      )}
 
       {error ? (
         <div className="mt-3">
@@ -350,14 +471,25 @@ export default function NewOrderDialog({
       ) : null}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Button variant="primary" disabled={!ready} onClick={create}>
-          {busy ? 'Creating…' : 'Create order'}
+        <Button variant="primary" disabled={!ready} onClick={save}>
+          {busy
+            ? editing
+              ? 'Saving…'
+              : 'Creating…'
+            : editing
+              ? 'Save changes'
+              : 'Create order'}
         </Button>
         <Button variant="ghost" onClick={onClose}>
           Cancel
         </Button>
         {!lines.some((l) => l.product) ? (
           <span className="text-xs text-ink-500">Pick a product first.</span>
+        ) : null}
+        {editing && canLines ? (
+          <span className="text-xs text-ink-500">
+            Changing the lines re-runs matching, stock and plate planning.
+          </span>
         ) : null}
       </div>
 

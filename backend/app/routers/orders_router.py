@@ -879,6 +879,94 @@ class ShipToRequest(BaseModel):
     email: str | None = Field(default=None, max_length=200)
 
 
+class EditOrderRequest(BaseModel):
+    """Changes to a typed order. Every field optional, and absent means
+    "leave it alone" rather than "clear it" — so a screen editing the buyer's
+    name does not have to send the lines back and set the pipeline running
+    over something it had no opinion about.
+
+    Sending `buyer_name: null` does clear it. The two are told apart by what
+    was actually in the request, not by what the value came out as.
+    """
+
+    order_number: str | None = Field(default=None, max_length=100)
+    buyer_name: str | None = Field(default=None, max_length=200)
+    placed_at: datetime | None = None
+    currency: str | None = Field(default=None, max_length=8)
+    shipping_total: str | None = None
+    tax_total: str | None = None
+    discount_total: str | None = None
+    lines: list[ManualLineRequest] | None = Field(default=None, max_length=200)
+
+
+@router.patch("/orders/{order_id}")
+async def edit_order(
+    order_id: uuid.UUID,
+    body: EditOrderRequest,
+    user: User = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Change an order PrintFlow owns outright.
+
+    Only a typed one. A polled order's detail belongs to the shop it sold on,
+    which re-sends it on every poll, so an edit here would be undone without
+    anybody being told — the same reason the address can only be corrected on
+    a manual order.
+
+    What may still change depends on what has already happened: see
+    `manual_orders.editability`, which is also on the drawer's payload so the
+    screen can grey out the rest and say why.
+    """
+    order = await _get_order(session, order_id)
+    # Only what was actually in the request, so a missing key and an explicit
+    # null are two different instructions.
+    payload = body.model_dump(exclude_unset=True)
+    if payload.get("lines") is not None:
+        payload["lines"] = [line.model_dump() for line in body.lines or []]
+
+    try:
+        result = await manual_orders.update_order(session, order, payload)
+    except manual_orders.ManualOrderError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Another order already has that reference.",
+        ) from exc
+
+    await audit.record(
+        session,
+        entity_type="order",
+        entity_id=order.id,
+        action="order_edited",
+        # What moved, not what it now says: the order itself is the record of
+        # that, and a log that copied every field would be a second one.
+        detail=result,
+        actor=user.username,
+    )
+    await session.commit()
+
+    # ShipStation already has this order, and a change to what is in the box
+    # or on the paperwork is only real once it has it too.
+    note = None
+    if result["changed"] and order.shipstation_order_id is not None:
+        try:
+            await shipping.send_to_shipstation(session, order, resend=True)
+            await session.commit()
+        except (shipping.LabelError, IntegrationError, IntegrationNotConfigured) as exc:
+            # The edit is saved either way. This is worth saying, and not
+            # worth losing the change over.
+            note = f"Saved, but ShipStation was not updated: {exc}"
+
+    detail = await board.load_order_detail(session, order_id)
+    # Nested rather than merged: the payload has a `lines` key of its own —
+    # the tree the drawer draws — and a count called `lines` over the top of
+    # it would replace the array with a number and blank the screen.
+    detail["edit"] = {**result, "note": note}
+    return detail
+
+
 class OrderNotesRequest(BaseModel):
     """What the shop wants to remember about this order.
 

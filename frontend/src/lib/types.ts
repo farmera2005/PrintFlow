@@ -59,6 +59,10 @@ export interface OrderLine {
   name: string | null
   fulfillment: Fulfillment | null
   quantity: number
+  /** What this line sold for, each, as a decimal string. Only a
+   *  typed order has one — a polled order's prices are read back out
+   *  of its payload when an invoice is raised. */
+  unit_price: string | null
   qty_from_stock: number
   qty_to_print: number
   state: LineState
@@ -225,6 +229,15 @@ export interface Order {
   /** The shop's flags as the drawer needs them: a list it can draw from and
    *  offer, without a second request for something it needs every time. */
   flag_options?: OrderFlag[]
+  /** What can still be changed on a typed order, and what is stopping the
+   *  rest. Drawer only. The screen greys out what it must and repeats the
+   *  reason; the server checks the same rules again on the way back, so a
+   *  disabled box is a courtesy and never a control. */
+  editable?: {
+    details: { allowed: boolean; reason: string | null }
+    money: { allowed: boolean; reason: string | null }
+    lines: { allowed: boolean; reason: string | null }
+  }
   bambuddy_base_url?: string | null
   /** Where it is going, as Etsy sent it. Drawer only. */
   ship_to?: {

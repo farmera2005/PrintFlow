@@ -23,7 +23,14 @@ from ..models import (
     OrderLine,
     PrintJob,
 )
-from ..services import attachments, credentials, finance, settings_store, tracking
+from ..services import (
+    attachments,
+    credentials,
+    finance,
+    manual_orders,
+    settings_store,
+    tracking,
+)
 from ..services.manufacturing import money
 from ..services.state import suggested_status
 
@@ -93,6 +100,14 @@ def _line_tree(order: Order) -> list[dict[str, Any]]:
             "name": (line.product.name if line.product else line.title),
             "fulfillment": line.product.fulfillment if line.product else None,
             "quantity": line.quantity,
+            # What this line was sold for, each. Only a typed order has one —
+            # a polled order's prices are read back out of its payload when
+            # an invoice is raised — and it is here so the edit form can
+            # show a person the figure they typed rather than an empty box
+            # that would clear it.
+            "unit_price": (
+                str(money(line.unit_price)) if line.unit_price is not None else None
+            ),
             "qty_from_stock": line.qty_from_stock,
             "qty_to_print": line.qty_to_print,
             "state": line.state,
@@ -412,6 +427,10 @@ async def load_order_detail(session: AsyncSession, order_id) -> dict[str, Any] |
     # So the drawer can draw and offer the shop's flags without a second
     # request for a list it is going to need every time it opens.
     payload["flag_options"] = await settings_store.get_order_flags(session)
+    # What is still safe to change, and what is stopping the rest, so the
+    # screen can grey out a box rather than let somebody fill it in and then
+    # be told. The server checks the same rules again on the way back.
+    payload["editable"] = await manual_orders.editability(session, order)
     bambuddy = await credentials.load(session, "bambuddy")
     base_url = (bambuddy.get("base_url") or "").rstrip("/") if bambuddy else ""
     payload["bambuddy_base_url"] = base_url or None

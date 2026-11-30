@@ -731,6 +731,54 @@ same key. Once a label has been bought the address is fixed, because changing it
 then would not change the label. A polled order's address is not editable at all
 — it belongs to the shop it sold on, which re-sends it on every poll.
 
+### Correcting one
+
+Somebody reads a quantity back over the phone and it was wrong. **Edit order**
+in the drawer reopens the same form it was typed into, filled in — not a second
+screen that drifts from the first, because what you may type correcting an
+order is exactly what you may type entering one.
+
+A typed order is the one kind PrintFlow owns outright, which is the whole
+reason this is allowed: there is no upstream to argue with. It is also the
+boundary. **A polled order has no Edit button at all**, because the next poll
+would undo the correction and say nothing about it.
+
+What it will not do is rewrite an order the shop has already acted on. A plate
+on a machine, stock taken out of QuickBooks, an invoice sent, a label stuck to
+a box — none of those come back when a number on a screen changes. So the form
+closes in pieces rather than all at once, because a wrong buyer name and a
+wrong quantity are not the same mistake:
+
+* **Reference, buyer and date** stay open for as long as the order exists. An
+  invoice in QuickBooks is a reason not to move money about; it is not a reason
+  to make somebody live with a misspelling.
+* **The figures** close once an invoice has been raised, naming it — *Invoice
+  INV-77 has already been raised in QuickBooks* — because changing them here
+  would leave two sets of books that disagree. Void it, or correct it there.
+* **The lines** close for that, and also once a label is bought, once a plate
+  has gone to Bambuddy, or once stock has come out of QuickBooks for any line.
+  A plate that is only *planned* does not count: nothing has been sent
+  anywhere, and those are thrown away and re-planned. Neither does one that
+  failed — it is not on a machine and never will be, and treating it as
+  irreversible would lock the order at exactly the moment somebody needs to fix
+  it.
+
+The drawer greys out what is closed and repeats the reason, so nobody fills in
+a box and is told afterwards. That is a courtesy and never a control: the
+server checks the same rules again, and refuses with the same sentence.
+
+**Changing the lines re-runs the pipeline** — the old lines go, the typed ones
+replace them, and bundles explode, stock is decided and plates are planned
+exactly as they were on the way in. The alternative is an order that says one
+thing and a print queue that says another. Everything the old lines produced
+goes with them, which is safe precisely because of the guard above: nothing
+here had reached a machine or QuickBooks. And where ShipStation already holds
+the order, the correction is sent across under the same key — the edit is saved
+either way, and the screen says so if that part did not land.
+
+The note and the flags are untouched by any of this: they are the shop's own
+marks, and have nothing to do with what was typed on the order form.
+
 ## Files on an order
 
 Orders arrive with things that are not in the order: the model a customer sent,
