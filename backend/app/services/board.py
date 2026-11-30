@@ -281,23 +281,38 @@ def order_card(order: Order) -> dict[str, Any]:
     }
 
 
+# The most cards one column will ever be asked for. Not a view decision —
+# the board draws every order it is given, and measurement says a few
+# thousand is comfortable. This is the point past which building the reply
+# is a bigger risk than not showing it: a shop whose Shipped column has
+# grown to six figures should get a board and a sentence about the rest,
+# not a request that runs until the 75-second budget kills it.
+#
+# When a column does hit this, nothing is hidden quietly: the heading still
+# counts the column, and the column says underneath how many are not drawn.
+COLUMN_CEILING = 5000
+
+
 async def build_board(
-    session: AsyncSession, *, limit_per_column: int = 100
+    session: AsyncSession, *, limit_per_column: int | None = None
 ) -> dict[str, Any]:
-    """Every column, what is in it, and as many cards as are worth drawing.
+    """Every column, everything in it, and what each one is holding.
 
-    **The count is of the column, not of the cards.** They are different
-    numbers the moment a column holds more than the cap, and the one a person
-    wants is how much work is there — a heading that stopped climbing at a
-    hundred is a heading that lies about exactly the day it matters.
+    **No cap by default.** The board is the shop's work surface, and work it
+    declined to draw is work somebody does not do. It used to stop at a
+    hundred a column, which is a number nobody chose for any reason to do
+    with this shop.
 
-    **The cap is per column, and so is the fetch.** It used to be one query
-    for the whole board, limited to the cap times the number of columns and
-    ordered by date, which works until one column is busy: eight hundred new
-    orders are newer than everything else, they fill the fetch on their own,
-    and In Production and Assembly draw *nothing* — not fewer cards, none.
-    A column going silently empty is a worse bug than a wrong heading and
-    was hiding behind it.
+    **The count is of the column, not of the cards.** They are the same
+    number now in all but the extreme case, and when they differ the one a
+    person wants is how much work is there.
+
+    **The fetch is per column.** It used to be one query for the whole
+    board, limited and ordered by date, which works until one column is
+    busy: eight hundred new orders are newer than everything else, they
+    fill the fetch on their own, and In Production and Assembly draw
+    *nothing* — not fewer cards, none. A column going silently empty is a
+    worse bug than a wrong heading, and was hiding behind one.
     """
     # One clock reading for the whole build, so every query below draws
     # the same line between a card that is still on the board and one that
@@ -346,7 +361,14 @@ async def build_board(
                     .order_by(
                         Order.placed_at.desc().nullslast(), Order.created_at.desc()
                     )
-                    .limit(limit_per_column)
+                    # `is None` rather than a falsy check: a caller asking
+                    # for nought means nought, and `or` would hand it the
+                    # whole column instead.
+                    .limit(
+                        COLUMN_CEILING
+                        if limit_per_column is None
+                        else min(limit_per_column, COLUMN_CEILING)
+                    )
                 )
             )
             .scalars()

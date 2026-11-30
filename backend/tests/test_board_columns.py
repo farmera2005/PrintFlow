@@ -59,26 +59,35 @@ class TestTheHeadingCount:
         assert (found["count"], found["showing"]) == (3, 3)
         assert len(found["orders"]) == 3
 
-    async def test_a_big_column_counts_the_column_not_the_cards(self, db):
-        """The bug as reported: a heading that stopped climbing at a
-        hundred. The cap on cards is right; counting it is not."""
+    async def test_a_big_column_draws_all_of_it(self, db):
+        """No cap. The board is the shop's work surface, and work it
+        declined to draw is work somebody does not do."""
         await _orders(db, 140, status="new", prefix="BIG")
         await db.commit()
 
         found = _column(await board.build_board(db), "new")
         assert found["count"] == 140
-        # Still only a hundred cards: nobody scrolls past that, and the
-        # Orders tab owns the rest.
-        assert found["showing"] == 100
-        assert len(found["orders"]) == 100
+        assert found["showing"] == 140
+        assert len(found["orders"]) == 140
 
-    async def test_the_cards_drawn_are_the_newest_ones(self, db):
-        """If a column is going to be cut off, it has to be cut off at the
-        end nobody is working from."""
+    async def test_a_caller_that_wants_fewer_still_gets_the_real_count(self, db):
+        """A screenshot or a smoke test may ask for less. The heading is
+        still of the column — that was the bug, and it stays fixed."""
+        await _orders(db, 140, status="new", prefix="BIG")
+        await db.commit()
+
+        found = _column(await board.build_board(db, limit_per_column=25), "new")
+        assert found["count"] == 140
+        assert found["showing"] == 25
+        assert len(found["orders"]) == 25
+
+    async def test_the_newest_come_first(self, db):
+        """And if a column ever is cut off, it is cut off at the end
+        nobody is working from."""
         await _orders(db, 105, status="new", prefix="N")
         await db.commit()
 
-        found = _column(await board.build_board(db), "new")
+        found = _column(await board.build_board(db, limit_per_column=100), "new")
         numbers = [card["order_number"] for card in found["orders"]]
         assert numbers[0] == "N-0"
         assert numbers[-1] == "N-99"
@@ -115,9 +124,9 @@ class TestABusyColumnTakesNobodysRoom:
         assert len(_column(body, "in_production")["orders"]) == 1
         assert len(_column(body, "assembly")["orders"]) == 3
 
-    async def test_every_column_fills_to_the_cap_on_its_own(self, db):
-        """Seven busy columns is seven hundred cards, not a hundred shared
-        between whichever of them sold most recently."""
+    async def test_every_column_is_drawn_whole(self, db):
+        """Seven busy columns is seven hundred and thirty-five cards, not
+        some number shared between whichever of them sold most recently."""
         for index, status in enumerate(BOARD_COLUMNS):
             await _orders(
                 db, 105, status=status, prefix=f"C{index}", minutes_old=index * 100_000
@@ -127,7 +136,20 @@ class TestABusyColumnTakesNobodysRoom:
         body = await board.build_board(db)
         for column in body["columns"]:
             assert column["count"] == 105, column["key"]
-            assert len(column["orders"]) == 100, column["key"]
+            assert len(column["orders"]) == 105, column["key"]
+
+    async def test_a_limit_is_per_column_and_not_shared(self, db):
+        """The starvation bug, asked of the limited path too: a cap of
+        twenty is twenty each, not twenty between them."""
+        for index, status in enumerate(BOARD_COLUMNS):
+            await _orders(
+                db, 30, status=status, prefix=f"L{index}", minutes_old=index * 100_000
+            )
+        await db.commit()
+
+        body = await board.build_board(db, limit_per_column=20)
+        for column in body["columns"]:
+            assert len(column["orders"]) == 20, column["key"]
 
     async def test_the_cap_can_be_lowered_and_still_counts_truthfully(self, db):
         await _orders(db, 9, status="new", prefix="N")
@@ -136,6 +158,40 @@ class TestABusyColumnTakesNobodysRoom:
         found = _column(await board.build_board(db, limit_per_column=4), "new")
         assert (found["count"], found["showing"]) == (9, 4)
         assert len(found["orders"]) == 4
+
+
+class TestTheCeiling:
+    """There is no cap on the board, but there is a ceiling on one query.
+
+    Not a view decision: the board draws everything it is given. This is
+    the point past which building the reply is a bigger risk than not
+    showing it — a Shipped column six figures deep should get a board and
+    a sentence about the rest, not a request that runs until the budget
+    kills it.
+    """
+
+    async def test_a_column_is_never_asked_for_more_than_the_ceiling(self, db):
+        """Asked for more, the query still stops there."""
+        await _orders(db, 12, status="new", prefix="N")
+        await db.commit()
+
+        found = _column(
+            await board.build_board(db, limit_per_column=board.COLUMN_CEILING * 10),
+            "new",
+        )
+        assert found["showing"] == 12
+
+    async def test_hitting_it_is_said_out_loud(self, db, monkeypatch):
+        """Nothing is hidden quietly. The heading still counts the column
+        and the screen has the number it is not drawing."""
+        monkeypatch.setattr(board, "COLUMN_CEILING", 5)
+        await _orders(db, 9, status="new", prefix="N")
+        await db.commit()
+
+        found = _column(await board.build_board(db), "new")
+        assert found["count"] == 9
+        assert found["showing"] == 5
+        assert len(found["orders"]) == 5
 
 
 class TestRetiredCardsAreNotCounted:
@@ -243,12 +299,21 @@ class TestTheRuleIsWrittenTwice:
 
 
 class TestOverTheWire:
-    async def test_the_card_count_reaches_the_screen(self, db, signed_in):
+    async def test_the_screen_gets_every_card(self, db, signed_in):
         await _orders(db, 105, status="new", prefix="N")
         await db.commit()
 
         body = (await signed_in.get("/api/board")).json()
         found = _column(body, "new")
         assert found["count"] == 105
-        assert found["showing"] == 100
-        assert len(found["orders"]) == 100
+        assert found["showing"] == 105
+        assert len(found["orders"]) == 105
+
+    async def test_a_caller_may_still_ask_for_fewer(self, db, signed_in):
+        await _orders(db, 105, status="new", prefix="N")
+        await db.commit()
+
+        found = _column(
+            (await signed_in.get("/api/board?limit_per_column=10")).json(), "new"
+        )
+        assert (found["count"], found["showing"]) == (105, 10)

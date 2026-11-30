@@ -293,26 +293,42 @@ decided rather than observed.
 
 Every move is written to the audit log with the note you gave it.
 
-### What a column's heading counts
+### Every order, and what a column's heading counts
 
-**The number beside a column is how many orders are in it, not how many cards
-are drawn.** The board draws at most a hundred per column — nobody scrolls
-past a hundred, and the Orders tab owns the long tail — so on a busy day those
-are two different numbers, and the one worth showing is how much work is
-there. A heading that stopped climbing at a hundred would be lying on exactly
-the day it mattered.
+**The board draws every order in every column.** It used to stop at a hundred
+a column, which was a number nobody chose for any reason to do with this shop
+— and work the board declines to draw is work somebody does not do. Newest
+first, so the top of a column is where today is.
 
-Where a column is cut off it says so at the bottom, under the last card:
-*760 more in this column. The newest 100 are drawn; the rest are on the Orders
-tab.* The cards kept are the newest, because if a column has to be cut off it
-should be cut off at the end nobody is working from.
+**The number beside a column is how many orders are in it**, which is now the
+same as how many cards are drawn in every case but one, below. It is counted
+from the database rather than from the cards, so it cannot drift from them.
 
-**Each column is fetched on its own**, and its cap is its own. It used to be
-one query for the whole board, limited to the cap times the number of columns
-and sorted by date, which was fine until one column got busy: eight hundred
-new orders are newer than everything else, they filled the fetch between them,
-and In Production and Assembly drew *nothing at all*. Seven small queries cost
-nothing and mean no column can take another's room.
+**Each column is fetched on its own.** It used to be one query for the whole
+board, limited and sorted by date, which was fine until one column got busy:
+eight hundred new orders are newer than everything else, they filled the fetch
+between them, and In Production and Assembly drew *nothing at all*. Seven
+small indexed queries cost nothing and mean no column can take another's room.
+
+**There is one ceiling left, and it is not a view decision.** A single column
+is never asked for more than five thousand cards at once, because past that
+the risk is the request itself — a reply that takes longer to build than the
+75-second budget allows is a board that never loads. Nothing is hidden
+quietly if a column ever reaches it: the heading still counts the whole
+column, and the column says underneath how many are not drawn.
+
+For scale, measured rather than guessed: a board of **1,200 cards** is about
+2 MB and paints in a second, scrolls at 60fps, and opens a card in a third of
+a second. At **6,200** it is 12 MB and takes about four seconds to paint;
+scrolling is still smooth and the refresh never blocks the page, but that is
+a lot of bandwidth to spend every twenty seconds over a tunnel.
+
+Which is worth knowing because of what grows. A Complete card leaves the board
+after two days, but **Shipped and Cancelled cards stay for good**, so those two
+columns are the ones that climb into the thousands over a year or two — not
+the shop's actual workload. If a board ever does get heavy, that is where to
+look first, and ageing those two off the way Complete already is would be the
+fix.
 
 ### Notes and flags — the shop's own marks on an order
 

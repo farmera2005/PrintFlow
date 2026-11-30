@@ -78,12 +78,21 @@ async def _get_line(
 
 @router.get("/board")
 async def get_board(
-    limit_per_column: int = 100,
+    limit_per_column: int | None = None,
     _: User = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
+    """The whole board: every column, and every order in it.
+
+    `limit_per_column` is for a caller that wants less — a screenshot, a
+    smoke test. Left out, the board draws everything, which is what the
+    screen asks for.
+    """
     return await board.build_board(
-        session, limit_per_column=max(1, min(limit_per_column, 500))
+        session,
+        limit_per_column=(
+            None if limit_per_column is None else max(1, limit_per_column)
+        ),
     )
 
 
