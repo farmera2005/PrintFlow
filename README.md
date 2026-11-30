@@ -293,6 +293,27 @@ decided rather than observed.
 
 Every move is written to the audit log with the note you gave it.
 
+### What a column's heading counts
+
+**The number beside a column is how many orders are in it, not how many cards
+are drawn.** The board draws at most a hundred per column — nobody scrolls
+past a hundred, and the Orders tab owns the long tail — so on a busy day those
+are two different numbers, and the one worth showing is how much work is
+there. A heading that stopped climbing at a hundred would be lying on exactly
+the day it mattered.
+
+Where a column is cut off it says so at the bottom, under the last card:
+*760 more in this column. The newest 100 are drawn; the rest are on the Orders
+tab.* The cards kept are the newest, because if a column has to be cut off it
+should be cut off at the end nobody is working from.
+
+**Each column is fetched on its own**, and its cap is its own. It used to be
+one query for the whole board, limited to the cap times the number of columns
+and sorted by date, which was fine until one column got busy: eight hundred
+new orders are newer than everything else, they filled the fetch between them,
+and In Production and Assembly drew *nothing at all*. Seven small queries cost
+nothing and mean no column can take another's room.
+
 ### Notes and flags — the shop's own marks on an order
 
 Everything else an order carries is a fact some system reported: what Etsy

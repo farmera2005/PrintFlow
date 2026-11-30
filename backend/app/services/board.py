@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -17,6 +18,7 @@ from ..models import (
     LINE_CANCELLED,
     LINE_UNMATCHED,
     ORDER_CANCELLED,
+    ORDER_COMPLETE,
     Order,
     OrderLine,
     PrintJob,
@@ -26,18 +28,44 @@ from ..services.manufacturing import money
 from ..services.state import suggested_status
 
 
-async def _load_orders(session: AsyncSession, statuses: tuple[str, ...], limit: int):
+def _on_board(cutoff: datetime | None = None) -> Any:
+    """`tracking.still_on_board`, as something a query can ask.
+
+    One rule in two languages is a thing to be nervous about, so the Python
+    one stays the definition, this follows it clause for clause, and a test
+    runs both over the same orders and insists they agree.
+
+    Takes the moment rather than reading the clock, because building a board
+    asks this eight times and a card finishing its two days between two of
+    them would be counted in one query and missing from the next — a heading
+    one out from its own column, once in a very long while and impossible to
+    reproduce.
+    """
+    cutoff = cutoff if cutoff is not None else tracking.board_cutoff()
+    return or_(
+        Order.status != ORDER_COMPLETE,
+        Order.completed_at.is_(None),
+        Order.completed_at > cutoff,
+    )
+
+
+async def _load_orders(session: AsyncSession, order_ids: list[Any]):
+    """The orders behind a set of ids, with everything a card needs.
+
+    By id, because which orders belong on the board is decided a column at a
+    time — see `build_board` — and this is only the fetching.
+    """
+    if not order_ids:
+        return []
     return (
         (
             await session.execute(
                 select(Order)
-                .where(Order.status.in_(statuses))
+                .where(Order.id.in_(order_ids))
                 .options(
                     selectinload(Order.lines).selectinload(OrderLine.print_jobs),
                     selectinload(Order.lines).selectinload(OrderLine.product),
                 )
-                .order_by(Order.placed_at.desc().nullslast(), Order.created_at.desc())
-                .limit(limit)
             )
         )
         .scalars()
@@ -241,22 +269,101 @@ def order_card(order: Order) -> dict[str, Any]:
 async def build_board(
     session: AsyncSession, *, limit_per_column: int = 100
 ) -> dict[str, Any]:
-    orders = await _load_orders(session, BOARD_COLUMNS, limit_per_column * len(BOARD_COLUMNS))
-    columns: dict[str, list[dict[str, Any]]] = {name: [] for name in BOARD_COLUMNS}
-    retired = 0
-    for order in orders:
-        # A delivered card stops being drawn two days later. The order is not
-        # touched — it is in the Orders tab with everything it ever had — but a
-        # board that only grows is a board nobody scrolls to the bottom of.
-        if not tracking.still_on_board(order):
-            retired += 1
-            continue
-        bucket = columns.get(order.status)
-        if bucket is not None and len(bucket) < limit_per_column:
-            bucket.append(order_card(order))
+    """Every column, what is in it, and as many cards as are worth drawing.
+
+    **The count is of the column, not of the cards.** They are different
+    numbers the moment a column holds more than the cap, and the one a person
+    wants is how much work is there — a heading that stopped climbing at a
+    hundred is a heading that lies about exactly the day it matters.
+
+    **The cap is per column, and so is the fetch.** It used to be one query
+    for the whole board, limited to the cap times the number of columns and
+    ordered by date, which works until one column is busy: eight hundred new
+    orders are newer than everything else, they fill the fetch on their own,
+    and In Production and Assembly draw *nothing* — not fewer cards, none.
+    A column going silently empty is a worse bug than a wrong heading and
+    was hiding behind it.
+    """
+    # One clock reading for the whole build, so every query below draws
+    # the same line between a card that is still on the board and one that
+    # has aged off it.
+    cutoff = tracking.board_cutoff()
+
+    # What is actually in each column. The board's own rule, asked of the
+    # database rather than of the rows that happened to come back.
+    counts = dict(
+        (
+            await session.execute(
+                select(Order.status, func.count())
+                .where(Order.status.in_(BOARD_COLUMNS), _on_board(cutoff))
+                .group_by(Order.status)
+            )
+        ).all()
+    )
+
+    # A delivered card stops being drawn two days later. The order is not
+    # touched — it is in the Orders tab with everything it ever had — but a
+    # board that only grows is a board nobody scrolls to the bottom of.
+    retired = (
+        await session.scalar(
+            select(func.count())
+            .select_from(Order)
+            .where(
+                Order.status == ORDER_COMPLETE,
+                Order.completed_at.is_not(None),
+                Order.completed_at <= cutoff,
+            )
+        )
+        or 0
+    )
+
+    # One small query per column rather than one big one for the board. Seven
+    # indexed `where status = ? order by date limit 100` is nothing next to
+    # the thing it buys: no column can take another's room, whatever the shop
+    # sold this week.
+    wanted: dict[str, list[Any]] = {}
+    for name in BOARD_COLUMNS:
+        wanted[name] = list(
+            (
+                await session.execute(
+                    select(Order.id)
+                    .where(Order.status == name, _on_board(cutoff))
+                    .order_by(
+                        Order.placed_at.desc().nullslast(), Order.created_at.desc()
+                    )
+                    .limit(limit_per_column)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    found = {
+        order.id: order
+        for order in await _load_orders(
+            session, [order_id for ids in wanted.values() for order_id in ids]
+        )
+    }
+
     return {
         "columns": [
-            {"key": name, "orders": columns[name], "count": len(columns[name])}
+            {
+                "key": name,
+                # Loaded in one go and put back in the order each column
+                # asked for, because a single `in_` says nothing about order
+                # and a column sorted by whatever the database felt like is
+                # the bug this function already had once.
+                "orders": [
+                    order_card(found[order_id])
+                    for order_id in wanted[name]
+                    if order_id in found
+                ],
+                "count": counts.get(name, 0),
+                # How many of that count are drawn. Equal to it almost
+                # always; when it is not, the screen has to say so rather
+                # than quietly show a hundred and call it the column.
+                "showing": len(wanted[name]),
+            }
             for name in BOARD_COLUMNS
         ],
         # Said out loud, because a card that silently stopped being drawn is

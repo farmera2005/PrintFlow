@@ -280,7 +280,17 @@ export type FlagColor =
   | 'pink'
 
 export interface BoardResponse {
-  columns: { key: OrderStatus; orders: Order[]; count: number }[]
+  columns: {
+    key: OrderStatus
+    orders: Order[]
+    /** How many orders are in this column — not how many cards came back.
+     *  They differ the moment a column holds more than the board draws, and
+     *  this is the one a person wants: how much work is there. */
+    count: number
+    /** How many of that count are drawn. Equal to it almost always; when it
+     *  is not, the column says so where the cards run out. */
+    showing: number
+  }[]
   /** Delivered orders the board has stopped drawing. They are still in the
    *  Orders tab with everything they ever had — nothing is deleted. */
   retired_from_board: number

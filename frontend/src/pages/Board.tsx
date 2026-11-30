@@ -330,12 +330,23 @@ export default function Board() {
                 column.key === status
                   ? [{ ...current, status }, ...column.orders]
                   : column.orders.filter((order) => order.id !== orderId),
+              // Both numbers, because the card really does move in both
+              // senses: one more order in that column, and one more card
+              // drawn there. Leaving `showing` behind would have a
+              // truncated column mis-count what is below it for the second
+              // until the reload lands.
               count:
                 column.key === status
                   ? column.count + 1
                   : column.orders.some((order) => order.id === orderId)
                     ? column.count - 1
                     : column.count,
+              showing:
+                column.key === status
+                  ? column.showing + 1
+                  : column.orders.some((order) => order.id === orderId)
+                    ? column.showing - 1
+                    : column.showing,
             })),
           }
         : previous,
@@ -434,7 +445,14 @@ export default function Board() {
                 <h2 className="text-sm font-semibold text-ink-800">
                   {COLUMN_LABELS[column.key]}
                 </h2>
-                <span className="rounded-full bg-ink-200 px-1.5 text-xs text-ink-600">
+                <span
+                  className="rounded-full bg-ink-200 px-1.5 text-xs text-ink-600"
+                  title={
+                    column.showing < column.count
+                      ? `${column.count} in this column; the newest ${column.showing} are drawn`
+                      : undefined
+                  }
+                >
                   {column.count}
                 </span>
               </header>
@@ -463,6 +481,17 @@ export default function Board() {
                     />
                   ))
                 )}
+                {/* Said where the cards run out rather than up by the
+                    heading, because that is where somebody scrolling finds
+                    the end and wonders whether it is the end of the column
+                    or the end of what was drawn. */}
+                {column.showing < column.count ? (
+                  <p className="px-1 py-2 text-center text-xs text-ink-400">
+                    {column.count - column.showing} more in this column. The
+                    newest {column.showing} are drawn; the rest are on the
+                    Orders tab.
+                  </p>
+                ) : null}
               </div>
             </section>
           ))}
