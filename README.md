@@ -1131,6 +1131,15 @@ document, adopts what it now says, and remembers it. An instance whose library
 is at `/api/v1/library` has almost certainly moved its printers and its queue as
 well, and none of that should be an operator's problem to notice.
 
+The same applies when PrintFlow learns to read the document *better* rather than
+when the document changes. The controls carry a version, and a release that
+improves how they are found makes every existing connection look again instead
+of keeping what a worse reading turned up. That is not hypothetical: controls
+were originally looked for directly under the printer, which missed the three
+Bambuddy keeps under `/print/` — so a connection made before that was fixed had
+a dozen peripheral controls and no Pause, Resume or Stop, and would have kept
+them forever under a "have we looked yet" flag.
+
 That covers **sending plates**, not only browsing for them. Reading the farm and
 posting to the queue heal on a 404 exactly as the file picker does, because a
 build where you can pick a file and not print it is the worse half of the same
@@ -1251,14 +1260,47 @@ when the last machine finishes, not the first. Any state PrintFlow has no word
 for is counted under its own name rather than swept into "unknown", because a
 machine that is calibrating or in error is exactly the one worth walking to.
 
-Each card carries what its build will say: online or not, what it is doing, how
-far through with how long left, the layer it is on, the file on it, nozzle, bed
-and chamber temperatures, and what is loaded in each AMS tray with how much is
-left on it. Every reading is optional and a missing one is shown as missing
-rather than as a zero — "no progress reported" and "0% done" are different
-things to act on. A machine reporting a fault says so in red; a Bambu machine
-reports "no fault" as the number 0, which is read as no fault rather than
-printed as one.
+Each card answers one question — *is this the machine I should walk to* — and
+carries only what bears on it: online or not, what it is doing, how far through
+with how long left, the layer and the file on it, anything the machine says is
+wrong, what is loaded in each AMS tray with how much is left, and how many jobs
+are lined up behind. Temperatures appear while it is working and not otherwise,
+because a cold idle machine reporting 22°/0° only repeats the word *idle*.
+Everything else it reports — serial, firmware, address, nozzle, Wi-Fi, fan,
+light, door, lifetime counts — is one click away on the machine's own page,
+which has room for it.
+
+Every reading is optional and a missing one is shown as missing rather than as a
+zero: "no progress reported" and "0% done" are different things to act on. A
+Bambu machine reports "no fault" as the number 0, which is read as no fault
+rather than printed as one.
+
+### What the machine says is wrong
+
+A machine with a fault says so three times over, loudest first: a line at the
+top of the page naming the machine and the fault, a count in the summary strip
+under **Needs you**, and a coloured band on that machine's own card.
+
+The words are the firmware's, not PrintFlow's. Bambu machines report faults as
+HMS codes, and Bambuddy serves each one with its severity, the sentence Bambu
+publishes for it, and the actions the firmware suggests taking. So the card says
+*The filament has run out. Load new filament and resume.* rather than a number,
+and the machine's own page turns each suggested action into a button. Severity
+decides the colour: 1 stops the print, 2 pauses it, 3 is for information, and a
+severity PrintFlow does not recognise is treated as an error rather than filed
+under "minor". Bambu publishes no text for some of the codes it defines; those
+show the code, because null means *no sentence available* and never *no fault*.
+
+**Clear** tells the machine its complaints have been seen. It is not a fix: a
+fault whose cause is still there comes straight back, which is the right
+behaviour and the page says so. Both clearing and acting on a fault go through
+endpoints read off your instance, so a build that offers neither still shows the
+faults — only the buttons under them are missing. Acting on one sends the
+firmware's own long code back, not the short one a person reads out: the short
+code is a truncation and the firmware ignores commands keyed on it.
+
+A build that reports a single scalar error instead of a list gets one fault made
+out of it, so there is one thing on screen rather than two.
 
 ### Telling a machine what to do
 
@@ -1266,14 +1308,14 @@ Each card carries a small toolbar, and the machine's own **Now** tab has the
 same controls spelled out: **Pause**, **Resume**, **Stop**, and whatever else
 your Bambuddy turns out to offer.
 
-On a card it is three buttons — a play/pause glyph, a stop glyph, and a **⋯** —
-because the Printers screen is a glance across the whole farm, and ten machines
-showing five labelled buttons each is fifty labels competing with the readings
-you came to look at. Pause and Resume share the first slot, since they are never
-both available and two buttons of which one is always dead is a button's worth
-of card spent saying nothing. Everything past Pause, Resume and Stop lives
-behind the ⋯. On the machine's own page there is one machine and room to read,
-so it is all written out.
+On a card it is a handful of glyphs and a **⋯**, because the Printers screen is
+a glance across the whole farm, and ten machines showing five labelled buttons
+each is fifty labels competing with the readings you came to look at. Pause and
+Resume share the first slot, since they are never both available and two buttons
+of which one is always dead is a button's worth of card spent saying nothing.
+Everything past the few that act on the print in front of you lives behind the
+⋯. On the machine's own page there is one machine and room to read, so it is all
+written out.
 
 **Which buttons exist is your instance's answer, not PrintFlow's.** They are
 read off its own OpenAPI document, the same way every other endpoint is, and
@@ -1284,7 +1326,31 @@ the machine stopped. It also means the list is not limited to three: a build tha
 offers to home the bed, flick the chamber light or run a calibration gets an
 entry for each under the ⋯, named as the build names it. Spelling is normalised
 on the way in, so a build that says `cancel` or `abort` still produces one
-**Stop**.
+**Stop**, and one that files its controls under `/print/` or `/ams/` rather than
+directly on the printer is read the same as one that does not.
+
+**A control that needs a value asks for one.** Bambuddy's chamber light wants to
+be told whether the light goes on; its print speed wants a mode between 1 and 4;
+its fan wants a fan and a percentage. Those requirements are read off the same
+document as the paths, so the button opens a small form built from what it said
+— a toggle, a number bounded by the document's own range, a list of the values
+it named, with the build's own description underneath. A yes/no control skips
+the form and offers both answers in the menu, since a form for a toggle is two
+presses for one decision.
+
+The value is checked here against the document's bounds before anything is
+sent, and a number outside them is refused rather than clamped: a speed of 9 on
+a machine whose fastest is 4 is a mistake to say out loud, not one to quietly
+turn into 4. What was sent is written to the audit log with the control, because
+"speed" and "speed 4" are different events and the second is the one worth
+having when somebody asks why a plate took twice as long as the last one.
+
+**A control PrintFlow cannot fill in is not offered.** Where a required
+parameter is something no field could collect — a list of object ids, a shape
+the document describes only by reference to something it does not contain — the
+control is left off rather than drawn as a button that can only fail. A button
+that returns an error the operator cannot act on costs more than a missing one:
+they stop trusting the row it is in.
 
 **Which buttons are pressable is what the machine is doing.** Pause only while
 something is printing, Resume only while something is paused, Stop while either;
@@ -1345,22 +1411,28 @@ Cancelling something that never came from an order is fine and says so.
 
 ### One machine's own page
 
-Click a machine's name and it opens on its own, in four tabs, because the
-questions are different:
+Click a machine's name and it opens on its own, in three tabs, because there are
+three questions:
 
-* **Now** — the controls, the camera at full size refreshing every second, the
-  progress bar, temperatures, fan, speed, light and door, and the PrintFlow
-  plates on it.
+* **Now** — what is wrong with it and what can be done about that, the controls,
+  the camera at full size refreshing every second, the progress bar,
+  temperatures, fan, speed, light and door, and the PrintFlow plates on it. The
+  tab says how many faults there are, so a machine in trouble says so from the
+  tab strip.
 * **Queue** — the whole line on this machine, in order, with what each job is
   for and a way to take it out.
 * **Machine** — what it *is* rather than what it is doing: model, serial,
   firmware, address, nozzle size and type, Wi-Fi signal, prints completed, and
   every filament tray (see below).
-* **Everything** — literally every field this Bambuddy sent for this machine,
-  flattened to `parent.child` and unedited. PrintFlow cannot know what a given
-  build reports, so "all available metrics" is only honest if it means all of
-  them, including the ones nothing here has a name for. Underneath it, the raw
-  replies, for a machine whose card came back blank.
+
+At the bottom of **Machine**, folded away, is **everything this machine sent**:
+literally every field, flattened to `parent.child` and unedited, with the raw
+replies under it for a machine whose card came back blank. PrintFlow cannot know
+what a given build reports, so "all available metrics" is only honest if it
+means all of them, including the ones nothing here has a name for. It used to be
+a fourth tab of equal weight, which made a four-tab screen out of a
+three-question one — it is a developer's view and now sits where the machine's
+own facts already are.
 
 ### What is loaded
 

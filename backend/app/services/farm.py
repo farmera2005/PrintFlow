@@ -78,6 +78,41 @@ def doing(printer: dict[str, Any]) -> str:
     return "unknown"
 
 
+def faults(printer: dict[str, Any]) -> list[dict[str, Any]]:
+    """What one machine says is wrong with it, however this build says it.
+
+    Builds that keep a list of coded faults have them parsed already. Builds
+    that report a single scalar get the same shape made out of it, so a screen
+    showing faults has one thing to draw rather than two — and the shop with
+    the simpler build is not the one who gets no fault display.
+    """
+    found = [dict(row) for row in (printer.get("faults") or []) if isinstance(row, dict)]
+    if found:
+        return found
+    lone = printer.get("error")
+    if not lone:
+        return []
+    return [
+        {
+            "code": str(lone),
+            "full_code": str(lone),
+            "level": "error",
+            "severity": None,
+            "description": None,
+            "actions": [],
+            "job_id": None,
+        }
+    ]
+
+
+def worst(rows: list[dict[str, Any]]) -> str | None:
+    """The most serious level among a machine's faults."""
+    for level in ("error", "warning", "notice"):
+        if any(row.get("level") == level for row in rows):
+            return level
+    return None
+
+
 async def state_of(session: AsyncSession, client: Any, printer_id: Any) -> str:
     """What one machine is doing right now, however this build reports it.
 
@@ -149,6 +184,9 @@ def _summary(printers: list[dict[str, Any]], plates: list[dict[str, Any]]) -> di
         "plates_open": len(open_plates),
         "plates_waiting": sum(1 for plate in open_plates if plate["printer_id"] is None),
         "units_open": sum(plate["units_expected"] for plate in open_plates),
+        # Machines with something wrong with them. The one number on this line
+        # that is about walking somewhere rather than waiting.
+        "faulted": sum(1 for printer in printers if worst(printer.get("faults") or [])),
     }
 
 
@@ -241,6 +279,8 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
     queues: dict[str | None, list[dict[str, Any]]] = {}
     queue_error: str | None = None
     offered: dict[str, str] = {}
+    asks: dict[str, list[dict[str, Any]]] = {}
+    on_faults: dict[str, str] = {}
     try:
         client = await bambuddy_api.client_for(session)
         found = await bambuddy_api.read_farm(session, client)
@@ -253,6 +293,11 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
         # then remembered, so this is free on all but the first load.
         try:
             offered = await bambuddy_api.ensure_controls(session, client)
+            # And what each of them needs told to it before it will work.
+            asks = {name: client.fields_for(name) for name in offered}
+            # And whether a fault can be cleared or acted on at all, which
+            # decides whether those buttons are drawn.
+            on_faults = client.fault_endpoints()
         except IntegrationError:
             # No buttons, and the rest of the page is unaffected. A farm that
             # cannot be commanded can still be read.
@@ -282,7 +327,10 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
                 offered,
                 doing(row),
                 printer=str(row.get("name") or "this printer"),
+                fields=asks,
             ),
+            # What this machine is currently unhappy about, in its own words.
+            "faults": faults(row),
         }
         for row in printers
     ]
@@ -313,4 +361,11 @@ async def overview(session: AsyncSession) -> dict[str, Any]:
         # comes free, so this is a real state rather than an error.
         "queue_unassigned": queues.get(None, []),
         "queue_error": queue_error,
+        # Whether this build offers anything to *do* about a fault, as opposed
+        # to reading it. Faults are shown either way; what varies is whether
+        # there is a button under them.
+        "fault_controls": {
+            "clear": "hms_clear" in on_faults,
+            "act": "hms_action" in on_faults,
+        },
     }

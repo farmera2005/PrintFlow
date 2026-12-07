@@ -266,10 +266,22 @@ async def cancel_queued(
     return {"queue_id": queue_id, "print_job_cancelled": plate is not None}
 
 
+class ControlRequest(BaseModel):
+    """Whatever this control needs told to it: a speed, a temperature, on/off.
+
+    Free-form because the names are the instance's own — read off its OpenAPI
+    document at discovery, not known here. They are checked against what that
+    document said before anything is sent.
+    """
+
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
 @router.post("/{printer_id}/control/{action}")
 async def run_control(
     printer_id: int,
     action: str,
+    body: ControlRequest | None = None,
     user: User = Depends(require_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -311,28 +323,146 @@ async def run_control(
             f"it is {state}.",
         )
 
+    values = dict((body.values if body else {}) or {})
+    # What is missing or out of range is a 400 against the operator's input,
+    # not a 502 against Bambuddy — and it is caught before the POST rather than
+    # after, because the POST goes at a machine that may be mid-print.
+    _, _, missing = client.control_call(action, values)
+    if missing:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"{controls.label_for(action)} needs {', '.join(missing)}.",
+        )
+
     try:
         async with base_api.deadline(PROVIDER_BAMBUDDY, "Sending a printer control"):
             await bambuddy_api.with_healing(
                 session,
                 client,
                 (bambuddy_api.control_role(action),),
-                lambda: client.run_control(printer_id, action),
+                lambda: client.run_control(printer_id, action, values),
             )
     except IntegrationError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
-    # Anything that changes what a machine is physically doing is written down.
+    # Anything that changes what a machine is physically doing is written down,
+    # with what it was told — "speed" and "speed 4" are different events, and
+    # the second is the one worth having when somebody asks why a plate took
+    # twice as long as the last one.
     await audit.record(
         session,
         entity_type="printer",
         entity_id=None,
         action="printer_control",
-        detail={"printer_id": printer_id, "control": action, "state": state},
+        detail={
+            "printer_id": printer_id,
+            "control": action,
+            "state": state,
+            "values": values or None,
+        },
         actor=user.username,
     )
     await session.commit()
-    return {"printer_id": printer_id, "control": action, "state": state, "sent": True}
+    return {
+        "printer_id": printer_id,
+        "control": action,
+        "state": state,
+        "values": values,
+        "sent": True,
+    }
+
+
+class FaultActionRequest(BaseModel):
+    """One of the things a fault said could be done about it."""
+
+    # The firmware's own long code for the fault, exactly as it was served.
+    full_code: str = Field(min_length=1, max_length=64)
+    action: str = Field(min_length=1, max_length=64)
+    job_id: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/{printer_id}/faults/clear")
+async def clear_faults(
+    printer_id: int,
+    user: User = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Mark this machine's complaints as dealt with.
+
+    Clearing is not fixing: it tells the machine the person has seen the fault
+    and the condition is gone. A fault whose cause is still there comes
+    straight back, which is the right behaviour and worth knowing.
+    """
+    try:
+        client = await bambuddy_api.client_for(session)
+    except IntegrationNotConfigured as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    try:
+        async with base_api.deadline(PROVIDER_BAMBUDDY, "Clearing printer faults"):
+            await bambuddy_api.with_healing(
+                session, client, ("hms_clear",), lambda: client.clear_faults(printer_id)
+            )
+    except IntegrationError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+    await audit.record(
+        session,
+        entity_type="printer",
+        entity_id=None,
+        action="printer_faults_cleared",
+        detail={"printer_id": printer_id},
+        actor=user.username,
+    )
+    await session.commit()
+    return {"printer_id": printer_id, "cleared": True}
+
+
+@router.post("/{printer_id}/faults/action")
+async def act_on_fault(
+    printer_id: int,
+    body: FaultActionRequest,
+    user: User = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Do what the machine suggested doing about one of its faults.
+
+    The suggestions come from the firmware with the fault — resume after a
+    filament change, retry the step, ignore it — and they are sent back
+    untouched. PrintFlow does not keep a list of which ones exist: a build's
+    firmware knows keys this one has never seen, and a allowlist here would
+    silently drop them.
+    """
+    try:
+        client = await bambuddy_api.client_for(session)
+    except IntegrationNotConfigured as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    try:
+        async with base_api.deadline(PROVIDER_BAMBUDDY, "Acting on a printer fault"):
+            await bambuddy_api.with_healing(
+                session,
+                client,
+                ("hms_action",),
+                lambda: client.run_fault_action(
+                    printer_id, body.full_code, body.action, body.job_id
+                ),
+            )
+    except IntegrationError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+    await audit.record(
+        session,
+        entity_type="printer",
+        entity_id=None,
+        action="printer_fault_action",
+        detail={
+            "printer_id": printer_id,
+            "code": body.full_code,
+            "fault_action": body.action,
+        },
+        actor=user.username,
+    )
+    await session.commit()
+    return {"printer_id": printer_id, "code": body.full_code, "sent": True}
 
 
 @router.get("/cameras")

@@ -66,47 +66,64 @@ KNOWN: dict[str, dict[str, Any]] = {
         "group": "primary",
         "position": 3,
     },
+    "clear_plate": {
+        "label": "Clear plate",
+        # Telling the machine the plate has been taken off, which is what it is
+        # waiting to hear before it will start the next thing.
+        "states": ("idle", "failed", "unknown"),
+        "why": "Only once the print has stopped",
+        "group": "primary",
+        "position": 4,
+    },
     "home": {
         "label": "Home",
         "states": FREE,
         "why": "Only while the machine is free",
-        "position": 4,
+        "position": 5,
     },
     "light": {
         "label": "Light",
         "states": ONLINE,
         "why": "The machine is offline",
-        "position": 5,
-    },
-    "unload": {
-        "label": "Unload filament",
-        "states": FREE,
-        "why": "Only while the machine is free",
         "position": 6,
-    },
-    "load": {
-        "label": "Load filament",
-        "states": FREE,
-        "why": "Only while the machine is free",
-        "position": 7,
-    },
-    "calibrate": {
-        "label": "Calibrate",
-        "states": FREE,
-        "why": "Only while the machine is free",
-        "position": 8,
-    },
-    "fan": {
-        "label": "Fan",
-        "states": ONLINE,
-        "why": "The machine is offline",
-        "position": 9,
     },
     "speed": {
         "label": "Speed",
         "states": ("printing",),
         "why": "Nothing is printing",
+        "position": 7,
+    },
+    "fan": {
+        "label": "Fan",
+        "states": ONLINE,
+        "why": "The machine is offline",
+        "position": 8,
+    },
+    "unload": {
+        "label": "Unload filament",
+        "states": FREE,
+        "why": "Only while the machine is free",
+        "position": 9,
+    },
+    "load": {
+        "label": "Load filament",
+        "states": FREE,
+        "why": "Only while the machine is free",
         "position": 10,
+    },
+    "calibrate": {
+        "label": "Calibrate",
+        "states": FREE,
+        "why": "Only while the machine is free",
+        "position": 11,
+    },
+    "refresh": {
+        "label": "Re-read status",
+        # Asking the machine again rather than doing anything to it, so this
+        # one is safe whenever the machine is reachable at all.
+        "states": ONLINE,
+        "why": "The machine is offline",
+        "position": 12,
     },
 }
 
@@ -146,7 +163,11 @@ def allowed(action: str, state: str) -> bool:
 
 
 def for_state(
-    discovered: dict[str, str], state: str, *, printer: str = "this printer"
+    discovered: dict[str, str],
+    state: str,
+    *,
+    printer: str = "this printer",
+    fields: dict[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """The buttons for one machine's card, in the order they should be drawn.
 
@@ -154,12 +175,20 @@ def for_state(
     now — a Resume that vanishes while printing and reappears when paused is a
     row of buttons that moves under the cursor. Disabled, with the reason on it,
     is the version an operator can learn.
+
+    `fields` is what each control needs filling in, read off the instance's own
+    document. A control with one is not a button that fires on a click: it is a
+    button that asks first. Drawing it as a plain button was how PrintFlow
+    shipped a Light that could only ever return 422 — the endpoint wants to be
+    told whether the light goes on, and nothing on the screen ever asked.
     """
+    fields = fields or {}
     buttons: list[dict[str, Any]] = []
     for action in discovered:
         rule = rule_for(action)
         enabled = allowed(action, state)
         confirm = rule.get("confirm")
+        asks = [dict(field) for field in fields.get(action) or []]
         buttons.append(
             {
                 "action": action,
@@ -170,9 +199,13 @@ def for_state(
                 else "The machine is offline" if state == "offline"
                 else rule["why"],
                 "danger": bool(rule.get("danger")),
+                # A control that asks for something has already stopped to show
+                # a form, which is a better confirmation than a dialog — and two
+                # in a row is the kind of thing people learn to click through.
                 "confirm": confirm.format(printer=printer, action=rule["label"].lower())
-                if confirm
+                if confirm and not asks
                 else None,
+                "inputs": asks,
             }
         )
     buttons.sort(key=lambda row: (rule_for(row["action"])["position"], row["action"]))

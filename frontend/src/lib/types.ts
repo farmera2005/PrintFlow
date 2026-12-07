@@ -632,6 +632,10 @@ export interface FarmPrinter extends BambuddyPrinter {
    *  offers no controls PrintFlow could find — which is a real answer, not a
    *  failure, and means no buttons rather than broken ones. */
   controls: PrinterControl[]
+  /** What this machine says is wrong with it, worst first. Empty when it is
+   *  happy. A build that reports only a single scalar error gets one entry
+   *  built out of that, so a screen has one shape to draw rather than two. */
+  faults: PrinterFault[]
 }
 
 /** One button on a machine's card.
@@ -653,8 +657,54 @@ export interface PrinterControl {
   why: string | null
   /** Irreversible — draw it apart from the rest. */
   danger: boolean
-  /** Ask this before sending. Null for the ones that need no asking. */
+  /** Ask this before sending. Null for the ones that need no asking — and
+   *  null whenever `inputs` is not empty, because a form that stops to ask
+   *  for a value has already confirmed itself. */
   confirm: string | null
+  /** What this control needs told to it, read off the instance's own API
+   *  document. Empty for the ones that are a plain press.
+   *
+   *  This is the difference between a button that works and one that cannot.
+   *  Bambuddy's chamber light wants `on=true|false`; its print speed wants a
+   *  mode between 1 and 4. PrintFlow used to draw both as bare buttons and
+   *  POST nothing, so pressing either could only ever answer 422. */
+  inputs: ControlInput[]
+}
+
+/** One thing a control needs before it can be sent. */
+export interface ControlInput {
+  name: string
+  label: string
+  /** Where it goes on the wire. The screen does not care; the client does. */
+  in: 'query' | 'body'
+  type: 'boolean' | 'integer' | 'number' | 'string'
+  required: boolean
+  default: string | number | boolean | null
+  minimum: number | null
+  maximum: number | null
+  /** The only accepted values, where the document named them. */
+  choices: (string | number)[] | null
+  /** The build's own sentence about this field, where it wrote one. */
+  help: string | null
+}
+
+/** One thing a machine says is wrong with it.
+ *
+ *  Bambu firmware calls these HMS codes. Each carries how serious it is, the
+ *  sentence Bambu publishes for it, and the actions the firmware suggests
+ *  taking about it. */
+export interface PrinterFault {
+  /** The short code, which is the one a person reads out. */
+  code: string
+  /** The long one, which is what the firmware matches commands against. The
+   *  short code is a truncation and is silently ignored as a command key. */
+  full_code: string
+  level: 'error' | 'warning' | 'notice'
+  severity: number | null
+  /** Null means Bambu publishes no text for this code — never "no fault". */
+  description: string | null
+  actions: { key: string; label: string }[]
+  job_id: string | null
 }
 
 /** Why there are no pictures, according to the instance itself. */
@@ -769,6 +819,9 @@ export interface FarmSummary {
   plates_open: number
   plates_waiting: number
   units_open: number
+  /** Machines with something wrong with them — the one number on this line
+   *  that is about walking somewhere rather than waiting. */
+  faulted: number
 }
 
 export interface FarmOverview {
@@ -789,6 +842,9 @@ export interface FarmOverview {
   queue_unassigned: QueuedJob[]
   /** Why the queue could not be read, where the machines could. */
   queue_error: string | null
+  /** Whether this build offers anything to *do* about a fault. Faults are
+   *  shown either way; what varies is whether there is a button under them. */
+  fault_controls: { clear: boolean; act: boolean }
 }
 
 /** One entry in Bambuddy's file manager, folder or file. */

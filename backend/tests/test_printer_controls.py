@@ -39,6 +39,43 @@ def spec(*paths: str) -> dict:
     return {path: {"post": {}} for path in paths}
 
 
+PRINTER_PARAM = {
+    "name": "printer_id",
+    "in": "path",
+    "required": True,
+    "schema": {"type": "integer"},
+}
+
+
+def query(name: str, kind: str, required: bool = True, **schema) -> dict:
+    """One query parameter, written the way FastAPI writes one."""
+    described = schema.pop("description", None)
+    param = {
+        "name": name,
+        "in": "query",
+        "required": required,
+        "schema": {"type": kind, **schema},
+    }
+    if described:
+        param["description"] = described
+    return param
+
+
+def takes(path: str, *params: dict) -> dict:
+    """A POST under a printer that wants these parameters."""
+    return {path: {"post": {"parameters": [PRINTER_PARAM, *params]}}}
+
+
+def paths_of(found: dict) -> dict:
+    """Just where each control lives, for the cases that are about the path."""
+    return {name: control["path"] for name, control in found.items()}
+
+
+def inputs_of(found: dict, name: str) -> dict:
+    """What one discovered control asks for, keyed by parameter name."""
+    return {field["name"]: field for field in found[name]["inputs"]}
+
+
 # --------------------------------------------------------------------------
 # What the build says it can do
 # --------------------------------------------------------------------------
@@ -53,7 +90,7 @@ class TestDiscovery:
                 "/api/printers/{printer_id}/stop",
             )
         )
-        assert found == {
+        assert paths_of(found) == {
             "pause": "/api/printers/{printer_id}/pause",
             "resume": "/api/printers/{printer_id}/resume",
             "stop": "/api/printers/{printer_id}/stop",
@@ -67,7 +104,7 @@ class TestDiscovery:
         )
         assert set(found) == {"pause", "resume"}
         # The parameter is renamed to ours, whatever this build called it.
-        assert found["pause"] == "/api/v1/printers/{printer_id}/control/pause"
+        assert found["pause"]["path"] == "/api/v1/printers/{printer_id}/control/pause"
 
     def test_a_build_that_spells_it_differently(self):
         """`cancel`, `abort` and `stop` are one button, not three."""
@@ -77,14 +114,14 @@ class TestDiscovery:
         assert control_name("chamber_light") == "light"
 
         found = discover_printer_controls(spec("/api/printers/{printer_id}/cancel"))
-        assert found == {"stop": "/api/printers/{printer_id}/cancel"}
+        assert paths_of(found) == {"stop": "/api/printers/{printer_id}/cancel"}
 
     def test_two_paths_for_the_same_control_is_one_button(self):
         found = discover_printer_controls(
             spec("/api/printers/{printer_id}/pause",
                  "/api/printers/{printer_id}/control/pause")
         )
-        assert found == {"pause": "/api/printers/{printer_id}/pause"}
+        assert paths_of(found) == {"pause": "/api/printers/{printer_id}/pause"}
 
     def test_a_control_printflow_has_never_heard_of_still_appears(self):
         """The point of reading the spec is the ones nobody hardcoded.
@@ -94,7 +131,7 @@ class TestDiscovery:
         already owns.
         """
         found = discover_printer_controls(spec("/api/printers/{printer_id}/bed-level"))
-        assert found == {"bed-level": "/api/printers/{printer_id}/bed-level"}
+        assert paths_of(found) == {"bed-level": "/api/printers/{printer_id}/bed-level"}
         assert controls.label_for("bed-level") == "Bed level"
 
     def test_printing_a_file_is_not_a_control(self):
@@ -128,6 +165,251 @@ class TestDiscovery:
             {"/api/printers": {"get": {}}, **spec("/api/printers/{printer_id}/pause")}
         )
         assert found["control_pause"]["path"] == "/api/printers/{printer_id}/pause"
+
+
+# --------------------------------------------------------------------------
+# The shapes Bambuddy actually serves
+# --------------------------------------------------------------------------
+
+
+# Written from Bambuddy's own printer routes rather than invented, because
+# everything above this line was invented and every one of it passed while the
+# feature did not work. A test whose fixtures are built from the same guesses
+# as the code is a test that can only confirm the guess.
+#
+# Two things were wrong and both were invisible that way. Bambuddy keeps the
+# three controls that matter under `/print/` — so Pause, Resume and Stop were
+# never discovered at all, while a dozen peripheral ones were. And the ones
+# that *were* discovered mostly take a required query parameter, which nothing
+# sent, so they could only ever answer 422.
+REAL = {
+    **spec(
+        "/api/printers/{printer_id}/print/pause",
+        "/api/printers/{printer_id}/print/resume",
+        "/api/printers/{printer_id}/print/stop",
+        "/api/printers/{printer_id}/clear-plate",
+        "/api/printers/{printer_id}/refresh-status",
+        "/api/printers/{printer_id}/connect",
+        "/api/printers/{printer_id}/disconnect",
+        "/api/printers/{printer_id}/hms/clear",
+        # Dispatch, which PrintFlow does through its own service.
+        "/api/printers/{printer_id}/print",
+    ),
+    **takes(
+        "/api/printers/{printer_id}/chamber-light",
+        query("on", "boolean", description="True to turn on, False to turn off"),
+    ),
+    **takes(
+        "/api/printers/{printer_id}/print-speed",
+        query("mode", "integer", minimum=1, maximum=4,
+              description="Speed mode (1=silent, 2=standard, 3=sport, 4=ludicrous)"),
+    ),
+    **takes(
+        "/api/printers/{printer_id}/fan-speed",
+        query("fan", "string", enum=["part", "aux", "chamber"]),
+        query("speed", "integer", minimum=0, maximum=100),
+    ),
+    **takes(
+        "/api/printers/{printer_id}/home-axes",
+        query("axes", "string", False, default="all"),
+    ),
+    **takes(
+        "/api/printers/{printer_id}/ams/load",
+        query("tray_id", "integer", minimum=0, maximum=15),
+    ),
+    **takes(
+        "/api/printers/{printer_id}/temperature/bed",
+        query("target", "integer", minimum=0, maximum=140),
+    ),
+    # A list of object ids: nothing PrintFlow could put a field on a screen for.
+    **takes(
+        "/api/printers/{printer_id}/print/skip-objects",
+        {"name": "object_ids", "in": "query", "required": True,
+         "schema": {"type": "array", "items": {"type": "integer"}}},
+    ),
+}
+
+
+class TestTheRealBambuddy:
+    def test_pause_resume_and_stop_are_found(self):
+        """The regression. These three are the reason the feature exists."""
+        found = discover_printer_controls(REAL)
+        assert paths_of(found)["pause"] == "/api/printers/{printer_id}/print/pause"
+        assert paths_of(found)["resume"] == "/api/printers/{printer_id}/print/resume"
+        assert paths_of(found)["stop"] == "/api/printers/{printer_id}/print/stop"
+
+    def test_and_they_need_nothing_told_to_them(self):
+        found = discover_printer_controls(REAL)
+        assert [found[name]["inputs"] for name in ("pause", "resume", "stop")] == [[], [], []]
+
+    def test_dispatch_is_still_not_a_button(self):
+        """`print` is a control parent now, which must not make it a control."""
+        assert "print" not in discover_printer_controls(REAL)
+
+    def test_the_rest_of_what_this_build_offers(self):
+        found = discover_printer_controls(REAL)
+        assert set(found) == {
+            "pause", "resume", "stop", "clear_plate", "refresh",
+            "light", "speed", "fan", "home", "load",
+        }
+
+    def test_a_control_nobody_could_fill_in_is_not_offered(self):
+        """Skipping objects wants a list of ids. There is no field for that.
+
+        Left in, it would be a button that answers 422 — which is the state
+        every parameterised control was in, and the reason a shop looking at
+        this screen learned to distrust the whole row.
+        """
+        assert "skip-objects" not in discover_printer_controls(REAL)
+
+    def test_plumbing_is_still_not_a_control(self):
+        found = discover_printer_controls(REAL)
+        assert "connect" not in found and "disconnect" not in found
+
+    def test_faults_are_not_mistaken_for_a_control(self):
+        """Clearing a fault is an answer to a fault, not a verb on a card."""
+        assert "clear" not in discover_printer_controls(REAL)
+        assert bambuddy_api.discover_fault_endpoints(REAL)["hms_clear"] == (
+            "/api/printers/{printer_id}/hms/clear"
+        )
+
+    def test_temperature_is_left_alone(self):
+        """Not every POST under a printer belongs on a farm board.
+
+        `/temperature/bed` is a real endpoint and PrintFlow could discover it,
+        but `temperature` is not a control wrapper and making it one would put
+        "set the bed to 140" one click from Pause.
+        """
+        assert "target" not in discover_printer_controls(REAL)
+        assert "bed" not in discover_printer_controls(REAL)
+
+
+class TestWhatAControlNeeds:
+    """The other half of "controls that work": what to ask before sending."""
+
+    def test_an_on_off_control_says_so(self):
+        field = inputs_of(discover_printer_controls(REAL), "light")["on"]
+        assert (field["type"], field["required"], field["in"]) == ("boolean", True, "query")
+
+    def test_a_numbered_control_carries_its_range(self):
+        field = inputs_of(discover_printer_controls(REAL), "speed")["mode"]
+        assert (field["type"], field["minimum"], field["maximum"]) == ("integer", 1, 4)
+        # The build's own sentence about it, so the screen does not need one.
+        assert "ludicrous" in field["help"]
+
+    def test_a_control_with_a_choice_offers_the_choices(self):
+        field = inputs_of(discover_printer_controls(REAL), "fan")["fan"]
+        assert field["choices"] == ["part", "aux", "chamber"]
+
+    def test_a_parameter_with_a_default_is_not_asked_for(self):
+        """Homing takes `axes`, but it already knows what to do without one."""
+        field = inputs_of(discover_printer_controls(REAL), "home")["axes"]
+        assert (field["required"], field["default"]) == (False, "all")
+
+    def test_a_control_asking_for_two_things_asks_for_both(self):
+        assert set(inputs_of(discover_printer_controls(REAL), "fan")) == {"fan", "speed"}
+
+    def test_an_optional_parameter_written_as_a_union(self):
+        """`tray_id: int | None` is `anyOf: [integer, null]` in the document."""
+        found = discover_printer_controls(
+            takes(
+                "/api/printers/{printer_id}/ams/unload",
+                {"name": "tray_id", "in": "query", "required": False,
+                 "schema": {"anyOf": [{"type": "integer"}, {"type": "null"}]}},
+            )
+        )
+        field = inputs_of(found, "unload")["tray_id"]
+        assert (field["type"], field["required"]) == ("integer", False)
+
+    def test_a_body_is_read_as_well_as_a_query(self):
+        """Some builds take the same thing as JSON."""
+        found = discover_printer_controls(
+            {
+                "/api/printers/{printer_id}/control/light": {
+                    "post": {
+                        "parameters": [PRINTER_PARAM],
+                        "requestBody": {
+                            "required": True,
+                            "content": {"application/json": {"schema": {
+                                "type": "object",
+                                "required": ["on"],
+                                "properties": {"on": {"type": "boolean"}},
+                            }}},
+                        },
+                    }
+                }
+            }
+        )
+        field = inputs_of(found, "light")["on"]
+        assert (field["in"], field["required"]) == ("body", True)
+
+    def test_a_type_hidden_behind_a_reference(self):
+        """FastAPI writes an enum as a $ref into the document's own schemas."""
+        found = discover_printer_controls(
+            takes(
+                "/api/printers/{printer_id}/airduct-mode",
+                {"name": "mode", "in": "query", "required": True,
+                 "schema": {"$ref": "#/components/schemas/Airduct"}},
+            ),
+            {"schemas": {"Airduct": {"type": "string", "enum": ["cooling", "heating"]}}},
+        )
+        field = inputs_of(found, "airduct-mode")["mode"]
+        assert (field["type"], field["choices"]) == ("string", ["cooling", "heating"])
+
+    def test_a_reference_that_leads_nowhere_drops_the_control(self):
+        """Required and undescribable is the case that must not reach a screen."""
+        assert discover_printer_controls(
+            takes(
+                "/api/printers/{printer_id}/mystery",
+                {"name": "what", "in": "query", "required": True,
+                 "schema": {"$ref": "#/components/schemas/Missing"}},
+            ),
+            {"schemas": {}},
+        ) == {}
+
+    def test_but_an_optional_one_only_drops_the_parameter(self):
+        found = discover_printer_controls(
+            takes(
+                "/api/printers/{printer_id}/mystery",
+                {"name": "what", "in": "query", "required": False,
+                 "schema": {"type": "object"}},
+            )
+        )
+        assert found["mystery"]["inputs"] == []
+
+
+class TestCheckingAValue:
+    """Checked here rather than at Bambuddy, because this is a POST at a
+    machine that may be mid-print and a 422 from a self-hosted build is a wall
+    of JSON about a field name."""
+
+    def test_a_number_inside_the_range(self):
+        field = {"name": "mode", "type": "integer", "minimum": 1, "maximum": 4}
+        assert bambuddy_api.coerce_control_value(field, "3") == 3
+
+    def test_a_number_outside_it_is_refused_rather_than_clamped(self):
+        """A speed of 9 on a machine whose fastest is 4 is a mistake to say
+        out loud, not one to quietly turn into 4."""
+        field = {"name": "mode", "type": "integer", "minimum": 1, "maximum": 4}
+        with pytest.raises(ValueError) as raised:
+            bambuddy_api.coerce_control_value(field, 9)
+        assert "4 or less" in str(raised.value)
+
+    def test_on_and_off_in_the_spellings_a_screen_sends(self):
+        field = {"name": "on", "type": "boolean"}
+        assert [
+            bambuddy_api.coerce_control_value(field, given)
+            for given in (True, "true", "1", "on", False, "false", "0", "off")
+        ] == [True, True, True, True, False, False, False, False]
+
+    def test_a_choice_that_is_not_one_of_the_choices(self):
+        field = {"name": "fan", "type": "string", "choices": ["part", "aux"]}
+        with pytest.raises(ValueError):
+            bambuddy_api.coerce_control_value(field, "chamber")
+
+    def test_a_whole_number_means_a_whole_number(self):
+        with pytest.raises(ValueError):
+            bambuddy_api.coerce_control_value({"name": "n", "type": "integer"}, "2.5")
 
 
 # --------------------------------------------------------------------------
@@ -376,7 +658,7 @@ class TestTheEndpoint:
         response = await signed_in.post("/api/printers/1/control/pause")
 
         assert response.status_code == 200
-        assert bambu.sent == [("1", "pause")]
+        assert bambu.sent == [("1", "pause", {})]
 
     async def test_a_build_that_cannot_do_it_says_so(self, signed_in, bambu):
         bambu.controls = {"pause": "/api/printers/{printer_id}/pause"}
@@ -409,7 +691,7 @@ class TestTheEndpoint:
         bambu.printers = []
 
         assert (await signed_in.post("/api/printers/9/control/pause")).status_code == 200
-        assert bambu.sent == [("9", "pause")]
+        assert bambu.sent == [("9", "pause", {})]
 
     async def test_a_bare_listing_makes_it_ask_the_machine_itself(
         self, signed_in, bambu, monkeypatch
@@ -432,7 +714,7 @@ class TestTheEndpoint:
 
         assert (await signed_in.post("/api/printers/1/control/pause")).status_code == 200
         assert asked == [1]
-        assert bambu.sent == [("1", "pause")]
+        assert bambu.sent == [("1", "pause", {})]
 
     async def test_and_that_answer_is_believed_when_it_refuses(
         self, signed_in, bambu, monkeypatch
@@ -458,7 +740,154 @@ class TestTheEndpoint:
             )
         ).all()
         assert len(rows) == 1
-        assert rows[0].detail == {"printer_id": 1, "control": "stop", "state": "printing"}
+        assert rows[0].detail == {
+            "printer_id": 1, "control": "stop", "state": "printing", "values": None,
+        }
 
     async def test_signing_in_is_required(self, client):
         assert (await client.post("/api/printers/1/control/stop")).status_code == 401
+
+
+LIGHT = {"name": "on", "in": "query", "type": "boolean", "required": True,
+         "default": None, "minimum": None, "maximum": None, "choices": None,
+         "label": "On", "help": None}
+SPEED = {"name": "mode", "in": "query", "type": "integer", "required": True,
+         "default": None, "minimum": 1, "maximum": 4, "choices": None,
+         "label": "Mode", "help": None}
+
+
+class TestAControlThatNeedsTelling:
+    """The Light button that could only ever fail.
+
+    `/printers/{id}/chamber-light` requires `on`. PrintFlow discovered it,
+    drew a button, and POSTed nothing — so every press was a 422 with a
+    message about a missing query parameter. The fix is not to hide the
+    button: it is to ask.
+    """
+
+    @pytest.fixture
+    def asking(self, bambu):
+        bambu.controls = {
+            "light": "/api/printers/{printer_id}/chamber-light",
+            "speed": "/api/printers/{printer_id}/print-speed",
+        }
+        bambu.control_fields = {"light": [LIGHT], "speed": [SPEED]}
+        bambu.printers = [printer(1, "H2D", status="RUNNING")]
+        return bambu
+
+    async def test_the_card_says_what_the_button_will_ask_for(self, db, asking):
+        card = (await farm.overview(db))["printers"][0]
+        light = next(row for row in card["controls"] if row["action"] == "light")
+        assert [field["name"] for field in light["inputs"]] == ["on"]
+        assert light["inputs"][0]["type"] == "boolean"
+
+    async def test_a_control_that_asks_does_not_also_confirm(self, db, asking):
+        """The form is the confirmation. Two in a row is one to click through."""
+        asking.controls["wiggle"] = "/api/printers/{printer_id}/wiggle"
+        asking.control_fields["wiggle"] = [SPEED]
+        card = (await farm.overview(db))["printers"][0]
+        wiggle = next(row for row in card["controls"] if row["action"] == "wiggle")
+        assert wiggle["confirm"] is None
+
+    async def test_the_value_reaches_the_machine(self, signed_in, asking):
+        response = await signed_in.post(
+            "/api/printers/1/control/light", json={"values": {"on": True}}
+        )
+        assert response.status_code == 200
+        assert asking.sent == [("1", "light", {"on": True})]
+
+    async def test_sending_it_without_one_is_refused_before_the_post(
+        self, signed_in, asking
+    ):
+        response = await signed_in.post("/api/printers/1/control/light")
+
+        assert response.status_code == 400
+        assert "needs on" in response.json()["detail"]
+        assert asking.sent == []
+
+    async def test_what_was_sent_is_written_down(self, signed_in, db, asking):
+        await signed_in.post(
+            "/api/printers/1/control/speed", json={"values": {"mode": 4}}
+        )
+        rows = (
+            await db.execute(
+                AuditLog.__table__.select().where(AuditLog.action == "printer_control")
+            )
+        ).all()
+        # "speed" and "speed 4" are different events, and the second is the one
+        # worth having when somebody asks why a plate took twice as long.
+        assert rows[0].detail["values"] == {"mode": 4}
+
+
+class TestSeeingTheFaults:
+    @pytest.fixture
+    def faulty(self, bambu):
+        bambu.faults = {
+            "hms_clear": "/api/printers/{printer_id}/hms/clear",
+            "hms_action": "/api/printers/{printer_id}/hms/execute-action",
+        }
+        bambu.printers = [
+            printer(1, "H2D", status="PAUSE")
+            | {
+                "faults": [
+                    {
+                        "code": "0300_0100",
+                        "full_code": "0300010000020003",
+                        "level": "error",
+                        "severity": 1,
+                        "description": "The filament has run out.",
+                        "actions": [{"key": "CHECK_FILAMENT", "label": "Check filament"}],
+                        "job_id": None,
+                    }
+                ]
+            }
+        ]
+        return bambu
+
+    async def test_the_card_carries_what_the_machine_said(self, db, faulty):
+        card = (await farm.overview(db))["printers"][0]
+        assert card["faults"][0]["description"] == "The filament has run out."
+        assert card["faults"][0]["actions"][0]["label"] == "Check filament"
+
+    async def test_the_strip_counts_the_machines_in_trouble(self, db, faulty):
+        faulty.printers.append(printer(2, "H2D"))
+        assert (await farm.overview(db))["summary"]["faulted"] == 1
+
+    async def test_a_build_that_cannot_act_on_them_says_so(self, db, faulty):
+        faulty.faults = {}
+        assert (await farm.overview(db))["fault_controls"] == {
+            "clear": False, "act": False
+        }
+
+    async def test_a_fault_can_be_cleared(self, signed_in, faulty):
+        response = await signed_in.post("/api/printers/1/faults/clear")
+        assert response.status_code == 200
+        assert faulty.cleared == ["1"]
+
+    async def test_the_long_code_is_what_goes_back(self, signed_in, faulty):
+        """The short code is a truncation and the firmware ignores it."""
+        response = await signed_in.post(
+            "/api/printers/1/faults/action",
+            json={"full_code": "0300010000020003", "action": "CHECK_FILAMENT"},
+        )
+        assert response.status_code == 200
+        assert faulty.fault_actions == [
+            ("1", "0300010000020003", "CHECK_FILAMENT", None)
+        ]
+
+    async def test_acting_on_one_is_written_down(self, signed_in, db, faulty):
+        await signed_in.post(
+            "/api/printers/1/faults/action",
+            json={"full_code": "0300010000020003", "action": "RESUME"},
+        )
+        rows = (
+            await db.execute(
+                AuditLog.__table__.select().where(
+                    AuditLog.action == "printer_fault_action"
+                )
+            )
+        ).all()
+        assert rows[0].detail["fault_action"] == "RESUME"
+
+    async def test_signing_in_is_required(self, client):
+        assert (await client.post("/api/printers/1/faults/clear")).status_code == 401

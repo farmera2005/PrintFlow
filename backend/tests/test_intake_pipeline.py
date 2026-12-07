@@ -60,7 +60,16 @@ class FakeBambuddy:
         # is the ordinary case and means no buttons; a test that wants them says
         # so. `sent` is what was actually asked of the machine.
         self.controls: dict[str, str] = {}
-        self.sent: list[tuple[str, str]] = []
+        # (printer, control, what it was told) — the third is the point: a
+        # control that carried no values is how this used to fail silently.
+        self.sent: list[tuple[str, str, dict]] = []
+        # What each of those controls needs told to it, {name: [field, ...]},
+        # the way the real client holds what it read off the instance's spec.
+        self.control_fields: dict[str, list[dict]] = {}
+        # Which of the two fault endpoints this pretend build has.
+        self.faults: dict[str, str] = {}
+        self.cleared: list[str] = []
+        self.fault_actions: list[tuple[str, str, str, str | None]] = []
         # Enough of the real client's spec surface for ensure_controls to ask
         # this build what it can do and be told "nothing", without a network.
         self.last_spec: dict | None = {"discovered": {}}
@@ -68,13 +77,47 @@ class FakeBambuddy:
     def printer_controls(self):
         return dict(self.controls)
 
+    def fields_for(self, action):
+        return list(self.control_fields.get(action) or [])
+
+    def fault_endpoints(self):
+        return dict(self.faults)
+
     def adopt_discovered(self, _discovered):
         return {}
 
-    async def run_control(self, printer_id, action):
+    def control_call(self, action, values):
+        """The real client's check, in miniature: required means required."""
+        query, missing = {}, []
+        for field in self.fields_for(action):
+            name = field["name"]
+            if values.get(name) not in (None, ""):
+                query[name] = values[name]
+            elif field.get("default") is not None:
+                query[name] = field["default"]
+            elif field.get("required"):
+                missing.append(name)
+        return query, {}, missing
+
+    async def run_control(self, printer_id, action, values=None):
         if action not in self.controls:
             raise AssertionError(f"No {action} control on this build")
-        self.sent.append((str(printer_id), action))
+        _, _, missing = self.control_call(action, values or {})
+        if missing:
+            raise AssertionError(f"{action} was sent without {missing}")
+        self.sent.append((str(printer_id), action, dict(values or {})))
+        return {}
+
+    async def clear_faults(self, printer_id):
+        if "hms_clear" not in self.faults:
+            raise AssertionError("This build cannot clear faults")
+        self.cleared.append(str(printer_id))
+        return {}
+
+    async def run_fault_action(self, printer_id, full_code, action, job_id=None):
+        if "hms_action" not in self.faults:
+            raise AssertionError("This build cannot act on faults")
+        self.fault_actions.append((str(printer_id), full_code, action, job_id))
         return {}
 
     async def enqueue(

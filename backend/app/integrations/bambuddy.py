@@ -522,13 +522,15 @@ CONTROL_WORDS: dict[str, tuple[str, ...]] = {
     "pause": ("pause",),
     "resume": ("resume", "unpause", "continue"),
     "stop": ("stop", "cancel", "abort"),
-    "home": ("home",),
+    "home": ("home", "home_axes", "home-axes"),
     "light": ("light", "lamp", "led", "chamberlight", "chamber_light"),
     "unload": ("unload",),
     "load": ("load",),
     "calibrate": ("calibrate", "calibration"),
-    "speed": ("speed",),
-    "fan": ("fan",),
+    "speed": ("speed", "print_speed", "print-speed"),
+    "fan": ("fan", "fan_speed", "fan-speed"),
+    "clear_plate": ("clear_plate", "clear-plate", "clearplate"),
+    "refresh": ("refresh", "refresh_status", "refresh-status"),
 }
 
 # POSTs under a printer that are not controls. Some are how PrintFlow already
@@ -545,7 +547,24 @@ NOT_CONTROLS = frozenset(
 )
 
 # Wrappers a build may put its controls behind: /printers/{id}/control/pause.
-CONTROL_PARENTS = frozenset({"control", "controls", "command", "commands", "action", "actions"})
+#
+# `print` and `ams` are here because Bambuddy groups by what is being acted on
+# rather than by "this is a control": pausing is POST /printers/{id}/print/pause
+# and loading a spool is POST /printers/{id}/ams/load. Both words are also in
+# NOT_CONTROLS above, and both have to be: that list is checked against the
+# *verb* — the last segment — so it still stops /printers/{id}/print, which is
+# dispatch and has a whole service behind it, from being offered as a button.
+#
+# This is the bug that made the feature look finished and work on nothing. The
+# three controls a shop actually needs are the three Bambuddy keeps under
+# /print/, so PrintFlow discovered a dozen peripheral controls and never found
+# Pause, Resume or Stop.
+CONTROL_PARENTS = frozenset(
+    {
+        "control", "controls", "command", "commands", "action", "actions",
+        "print", "ams",
+    }
+)
 
 
 def control_name(word: str) -> str:
@@ -588,15 +607,216 @@ def _score_printer_control(path: str, methods: set[str]) -> tuple[str, int] | No
     return control_name(verb), -len(segments)
 
 
-def discover_printer_controls(spec_paths: dict[str, Any]) -> dict[str, str]:
+# The scalar kinds PrintFlow can put a field on a screen for. A control whose
+# required parameter is a list or a nested object is one no operator could be
+# asked to fill in, so it is not offered at all — see control_inputs.
+INPUT_KINDS = frozenset({"boolean", "integer", "number", "string"})
+
+
+def _resolve(schema: Any, components: dict[str, Any], depth: int = 0) -> dict[str, Any]:
+    """Follow a $ref into the document's own component schemas.
+
+    Shallow on purpose: a reference that leads anywhere but this document's
+    schemas, or round in a circle, reads as "PrintFlow cannot describe this",
+    which is the same answer as an unsupported type and has the same effect.
+    """
+    while isinstance(schema, dict) and "$ref" in schema and depth < 8:
+        ref = str(schema["$ref"])
+        if not ref.startswith("#/components/schemas/"):
+            return {}
+        schema = (components.get("schemas") or {}).get(ref.rsplit("/", 1)[-1]) or {}
+        depth += 1
+    return schema if isinstance(schema, dict) else {}
+
+
+def _input_field(
+    name: Any,
+    schema: Any,
+    *,
+    where: str,
+    required: Any,
+    description: Any,
+    components: dict[str, Any],
+) -> dict[str, Any] | None:
+    """One thing a control needs, described well enough to draw a field for it.
+
+    None means PrintFlow could not work out what to ask for — an array, an
+    object, a type the document does not state. Whether that sinks the whole
+    control depends on whether it was required, which is the caller's to decide.
+    """
+    name = str(name or "").strip()
+    if not name:
+        return None
+    schema = _resolve(schema, components)
+    kind = schema.get("type")
+    if not kind:
+        # An optional scalar is written `anyOf: [{type: integer}, {type: null}]`,
+        # which is the shape of every parameter with a `| None` annotation.
+        for option in (schema.get("anyOf") or schema.get("oneOf") or []):
+            option = _resolve(option, components)
+            if option.get("type") and option.get("type") != "null":
+                schema = {**option, **{k: v for k, v in schema.items() if k not in ("anyOf", "oneOf")}}
+                kind = option.get("type")
+                break
+    if kind not in INPUT_KINDS:
+        return None
+    choices = [c for c in (schema.get("enum") or []) if c is not None]
+    help_text = str(description or schema.get("description") or "").strip()
+    return {
+        "name": name,
+        "in": where,
+        "type": str(kind),
+        # A parameter with a default never has to be asked for, whatever the
+        # document says about it being required.
+        "required": bool(required) and schema.get("default") is None,
+        "default": schema.get("default"),
+        "minimum": schema.get("minimum", schema.get("exclusiveMinimum")),
+        "maximum": schema.get("maximum", schema.get("exclusiveMaximum")),
+        "choices": choices or None,
+        "label": name.replace("_", " ").replace("-", " ").strip().capitalize(),
+        "help": help_text or None,
+    }
+
+
+def control_inputs(
+    operation: dict[str, Any], components: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """What a control needs besides the printer, or None if it cannot be asked for.
+
+    This is the other half of the controls that did not work. Discovery found
+    `/printers/{id}/chamber-light` and PrintFlow drew a Light button that
+    POSTed nothing — but the endpoint requires `on=true|false`, so the button
+    could only ever return 422. Every control that takes a parameter was in
+    that state: present on the screen, incapable of succeeding.
+
+    So the parameters are read off the operation along with the path, and a
+    control PrintFlow cannot supply a *required* parameter for is dropped
+    rather than drawn. A button that cannot work is worse than no button: the
+    operator presses it, sees an error they cannot act on, and stops trusting
+    the row it is in.
+    """
+    found: list[dict[str, Any]] = []
+    for raw in operation.get("parameters") or []:
+        if not isinstance(raw, dict):
+            continue
+        raw = {**_resolve(raw, components), **{k: v for k, v in raw.items() if k != "$ref"}}
+        where = str(raw.get("in") or "query").lower()
+        if where == "path":
+            # The printer, which the caller already has.
+            continue
+        if where != "query":
+            # A header or a cookie is plumbing between machines, not a question
+            # to put to somebody standing at a printer.
+            if raw.get("required"):
+                return None
+            continue
+        field = _input_field(
+            raw.get("name"),
+            raw.get("schema") or {},
+            where="query",
+            required=raw.get("required"),
+            description=raw.get("description"),
+            components=components,
+        )
+        if field is None:
+            if raw.get("required"):
+                return None
+            continue
+        found.append(field)
+
+    body = operation.get("requestBody")
+    if isinstance(body, dict):
+        content = body.get("content") or {}
+        schema = _resolve(
+            (content.get("application/json") or {}).get("schema") or {}, components
+        )
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            # A body of a shape PrintFlow cannot describe. Harmless if optional.
+            if body.get("required"):
+                return None
+        else:
+            needed = {str(n) for n in (schema.get("required") or [])}
+            for prop, sub in properties.items():
+                field = _input_field(
+                    prop,
+                    sub,
+                    where="body",
+                    required=str(prop) in needed,
+                    description=None,
+                    components=components,
+                )
+                if field is None:
+                    if str(prop) in needed:
+                        return None
+                    continue
+                found.append(field)
+    return found
+
+
+TRUE_WORDS = ("true", "1", "on", "yes")
+FALSE_WORDS = ("false", "0", "off", "no")
+
+
+def coerce_control_value(field: dict[str, Any], given: Any) -> Any:
+    """One value, checked against what the document said this control takes.
+
+    Raises ValueError with a sentence an operator can act on. Checking here
+    rather than letting Bambuddy reject it is not about saving a round trip: a
+    422 from a self-hosted build is a wall of JSON about a field name, and this
+    is a POST at a machine that may be mid-print.
+    """
+    kind = str(field.get("type") or "string")
+    if kind == "boolean":
+        if isinstance(given, bool):
+            return given
+        word = str(given).strip().lower()
+        if word in TRUE_WORDS:
+            return True
+        if word in FALSE_WORDS:
+            return False
+        raise ValueError("must be on or off")
+
+    if kind in ("integer", "number"):
+        try:
+            number = float(str(given).strip())
+        except (TypeError, ValueError):
+            raise ValueError("must be a number") from None
+        if kind == "integer":
+            if number != int(number):
+                raise ValueError("must be a whole number")
+            number = int(number)
+        low, high = field.get("minimum"), field.get("maximum")
+        if low is not None and number < low:
+            raise ValueError(f"must be {low} or more")
+        if high is not None and number > high:
+            raise ValueError(f"must be {high} or less")
+        value: Any = number
+    else:
+        value = str(given).strip()
+
+    choices = field.get("choices")
+    if choices and value not in choices and str(value) not in [str(c) for c in choices]:
+        raise ValueError("must be one of " + ", ".join(str(c) for c in choices))
+    return value
+
+
+def discover_printer_controls(
+    spec_paths: dict[str, Any], components: dict[str, Any] | None = None
+) -> dict[str, dict[str, Any]]:
     """Every "do this to one machine" endpoint the build offers.
 
-    Returns {what PrintFlow calls it: the path}, the printer parameter renamed
-    to ours. Not limited to pause, resume and stop: a build that offers to home
-    the bed or flick the light says so in its own spec, and a control nobody
-    thought to hardcode is exactly the kind a shop misses having.
+    Returns {what PrintFlow calls it: {path, inputs}}, the printer parameter
+    renamed to ours. Not limited to pause, resume and stop: a build that offers
+    to home the bed or flick the light says so in its own spec, and a control
+    nobody thought to hardcode is exactly the kind a shop misses having.
+
+    `inputs` is what that control needs said out loud, so the button can ask
+    for it. A control whose required parameters PrintFlow cannot describe is
+    left out of the answer entirely.
     """
-    best: dict[str, tuple[int, str]] = {}
+    components = components or {}
+    best: dict[str, tuple[int, str, list[dict[str, Any]]]] = {}
     for path, operations in spec_paths.items():
         if not isinstance(operations, dict):
             continue
@@ -604,11 +824,75 @@ def discover_printer_controls(spec_paths: dict[str, Any]) -> dict[str, str]:
         scored = _score_printer_control(str(path), methods)
         if scored is None:
             continue
+        operation = next(
+            (v for k, v in operations.items() if str(k).lower() == "post" and isinstance(v, dict)),
+            {},
+        )
+        inputs = control_inputs(operation, components)
+        if inputs is None:
+            continue
         name, rank = scored
         normalized = re.sub(r"\{[^}]+\}", "{printer_id}", str(path))
         if name not in best or rank > best[name][0]:
-            best[name] = (rank, normalized)
-    return {name: path for name, (_, path) in sorted(best.items())}
+            best[name] = (rank, normalized, inputs)
+    return {
+        name: {"path": path, "inputs": inputs}
+        for name, (_, path, inputs) in sorted(best.items())
+    }
+
+
+# What a build calls the machine's own list of complaints. Bambu firmware calls
+# them HMS codes; other builds say errors or faults, and all of them mean the
+# same thing: the numbered things this printer is currently unhappy about.
+FAULT_PARENTS = ("hms", "error", "errors", "fault", "faults", "alert", "alerts")
+# Clearing them, and doing what one of them suggests.
+FAULT_CLEAR_WORDS = ("clear", "reset", "dismiss", "acknowledge", "ack")
+FAULT_ACTION_WORDS = ("execute-action", "execute_action", "action", "act", "resolve")
+
+
+def _score_fault_endpoint(path: str, methods: set[str], words: tuple[str, ...]) -> int | None:
+    """Rank a spec path as "do something about this machine's faults"."""
+    if "post" not in methods:
+        return None
+    segments = [s for s in path.split("/") if s]
+    templated = [i for i, s in enumerate(segments) if s.startswith("{")]
+    if len(templated) != 1:
+        return None
+    slot = templated[0]
+    if slot == 0 or segments[slot - 1].lower().rstrip("s") not in ("printer", "device"):
+        return None
+    tail = [s.lower() for s in segments[slot + 1 :]]
+    if len(tail) != 2 or tail[0] not in FAULT_PARENTS:
+        return None
+    try:
+        rank = words.index(tail[1])
+    except ValueError:
+        return None
+    return 100 - rank * 10 - len(segments)
+
+
+def discover_fault_endpoints(spec_paths: dict[str, Any]) -> dict[str, str | None]:
+    """Where to clear a machine's faults, and where to act on one.
+
+    Separate from the control discovery above rather than folded into it. A
+    control is a verb an operator presses; these two are answers to a specific
+    fault, and both need the fault itself to be sent back — the firmware's own
+    code for it, and the action key it suggested. A generic button could not
+    carry either.
+    """
+    found: dict[str, str | None] = {}
+    for role, words in (("hms_clear", FAULT_CLEAR_WORDS), ("hms_action", FAULT_ACTION_WORDS)):
+        scored = []
+        for path, operations in spec_paths.items():
+            if not isinstance(operations, dict):
+                continue
+            methods = {m.lower() for m in operations if isinstance(m, str)}
+            score = _score_fault_endpoint(str(path), methods, words)
+            if score is not None:
+                scored.append((score, re.sub(r"\{[^}]+\}", "{printer_id}", str(path))))
+        scored.sort(key=lambda pair: (-pair[0], pair[1]))
+        found[role] = scored[0][1] if scored else None
+    return found
 
 
 # Controls are carried as ordinary path roles — `control_pause` and the rest —
@@ -632,11 +916,17 @@ def controls_in(paths: dict[str, str]) -> dict[str, str]:
     }
 
 
-def discover_paths(spec_paths: dict[str, Any]) -> dict[str, Any]:
+def discover_paths(
+    spec_paths: dict[str, Any], components: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Read our endpoints off an OpenAPI document.
 
     Returns the best candidate per role plus every runner-up, because a guess
     the operator cannot see is a guess they cannot correct.
+
+    `components` is the document's schema section, needed only to follow the
+    references a parameter's type may hide behind. Optional, because every role
+    but the controls is found from the path alone.
     """
     found: dict[str, Any] = {
         "printer_files": discover_printer_files(spec_paths),
@@ -645,8 +935,14 @@ def discover_paths(spec_paths: dict[str, Any]) -> dict[str, Any]:
         "printer_camera": discover_printer_camera(spec_paths),
         "camera_token": discover_camera_token(spec_paths),
     }
-    for name, path in discover_printer_controls(spec_paths).items():
-        found[control_role(name)] = {"path": path, "alternatives": []}
+    for role, path in discover_fault_endpoints(spec_paths).items():
+        found[role] = {"path": path, "alternatives": []}
+    for name, control in discover_printer_controls(spec_paths, components).items():
+        found[control_role(name)] = {
+            "path": control["path"],
+            "alternatives": [],
+            "inputs": control["inputs"],
+        }
     for name, role in PATH_ROLES.items():
         scored: list[tuple[int, str]] = []
         for path, operations in spec_paths.items():
@@ -1100,7 +1396,6 @@ def _filament(look: dict[str, Any]) -> list[dict[str, Any]]:
         return found
 
     single = _first_scalar(look, "filament_type", "material", "loaded_filament")
-    single = _first_scalar(look, "filament_type", "material", "loaded_filament")
     if single:
         # The same row, read as one spool — so it goes through the same reader
         # and comes back with the same colour handling as any tray.
@@ -1179,6 +1474,10 @@ def parse_printer(row: dict[str, Any]) -> dict[str, Any]:
         "error": _fault(
             _first_scalar(look, "error", "print_error", "error_message", "last_error")
         ),
+        # And the machine's own list of what is wrong, which is the one with
+        # the sentences and the suggested actions on it. `error` above is a
+        # single scalar and stays: some builds report only that.
+        "faults": parse_faults(look),
         # The rest of what a machine will say about itself. None of it changes
         # what PrintFlow does; all of it is what somebody walks over to the
         # printer to look at, so it belongs on the machine's own page.
@@ -1223,6 +1522,90 @@ def parse_printer(row: dict[str, Any]) -> dict[str, Any]:
         # so the page can draw one table rather than a tree.
         "reported": _flatten(look),
     }
+
+
+# What the firmware's severity number means. Bambu's own scale: 1 stops the
+# print, 2 pauses it, 3 is for information, 0 is not a real fault at all.
+FAULT_LEVELS = {1: "error", 2: "warning", 3: "notice"}
+
+
+def _fault_action(key: Any) -> dict[str, str] | None:
+    """One thing the machine suggests doing about a fault.
+
+    The key is sent back untouched — it is the firmware's, and a shop's build
+    may know keys this one has never seen. Only the wording is ours, and it is
+    a transformation rather than a table: a catalogue of every action Bambu has
+    ever defined would be out of date by the next firmware, and the keys read
+    perfectly well as sentences.
+    """
+    key = str(key or "").strip()
+    if not key:
+        return None
+    words = re.sub(r"[-_]+", " ", key).strip()
+    return {"key": key, "label": words.capitalize() if words.isupper() else words}
+
+
+def parse_faults(look: dict[str, Any]) -> list[dict[str, Any]]:
+    """Everything the machine is currently complaining about.
+
+    Bambuddy serves this per printer — the firmware's code for each fault, how
+    bad it is, Bambu's own sentence describing it, and the actions the firmware
+    suggests — and PrintFlow used to keep a single scalar `error` and throw the
+    rest away. A shop whose print halted overnight got a red dot; the machine
+    had said "the filament has run out in AMS slot 2" and offered to be told to
+    carry on.
+    """
+    raw = _first(
+        look, "hms_errors", "hmsErrors", "hms", "faults", "errors", "alerts", "warnings"
+    )
+    if not isinstance(raw, list):
+        return []
+    found: list[dict[str, Any]] = []
+    for row in raw:
+        if not isinstance(row, dict):
+            # Some builds send a bare list of codes and nothing else.
+            code = str(row or "").strip()
+            if code:
+                found.append(
+                    {
+                        "code": code,
+                        "full_code": code,
+                        "level": "error",
+                        "severity": None,
+                        "description": None,
+                        "actions": [],
+                        "job_id": None,
+                    }
+                )
+            continue
+        # `full_code` is the one the firmware matches commands against, and the
+        # short code is what a person reads out. Where only one exists it is
+        # both.
+        full = str(_first(row, "full_code", "fullCode") or "").strip()
+        short = str(_first(row, "code", "hms_code", "error_code") or "").strip()
+        if not (full or short):
+            continue
+        severity = _rounded(_first(row, "severity", "level", "alert_level"))
+        description = _first_scalar(row, "description", "message", "text", "detail")
+        found.append(
+            {
+                "code": short or full,
+                "full_code": full or short,
+                # A severity nobody recognises reads as an error: a fault the
+                # machine raised and PrintFlow could not rank is not one to
+                # quietly file under "for information".
+                "level": FAULT_LEVELS.get(severity, "error") if severity != 0 else "notice",
+                "severity": severity,
+                "description": str(description).strip() if description else None,
+                "actions": [
+                    action
+                    for action in (_fault_action(a) for a in (row.get("actions") or []))
+                    if action
+                ],
+                "job_id": _first_scalar(row, "job_id", "jobId"),
+            }
+        )
+    return found
 
 
 def join_path(parent: str, name: str) -> str:
@@ -1579,6 +1962,19 @@ class BambuddyClient:
             k: v for k, v in (payload.get("discovered_paths") or {}).items() if v
         }
         self.paths = {**DEFAULT_PATHS, **self.discovered_paths, **self.explicit_paths}
+        # What each discovered control needs besides the printer — the speed
+        # mode, whether the light goes on — kept beside the paths and for the
+        # same reason: it is read off this instance's own document and would
+        # otherwise have to be re-read on every farm refresh.
+        #
+        # A control whose path the operator typed under Advanced has no entry
+        # here, deliberately: PrintFlow did not find that endpoint and has no
+        # document to say what it takes, so it is sent plainly, as before.
+        self.control_fields = {
+            str(name): [f for f in fields if isinstance(f, dict)]
+            for name, fields in (payload.get("control_fields") or {}).items()
+            if isinstance(fields, list)
+        }
         self.fields = {**DEFAULT_FIELDS, **(payload.get("fields") or {})}
         self.auth_header = str(payload.get("auth_header") or DEFAULT_AUTH_HEADER)
         # The instance's OpenAPI document, once anything in this request has
@@ -1668,7 +2064,9 @@ class BambuddyClient:
                     # of guessed. Bambuddy ships hundreds of them and they move
                     # between releases; the spec is the only statement of what
                     # this particular instance serves.
-                    "discovered": discover_paths(spec_paths),
+                    "discovered": discover_paths(
+                        spec_paths, data.get("components") if isinstance(data, dict) else None
+                    ),
                     "collections": collection_paths(spec_paths),
                     "cameras": camera_paths(spec_paths),
                     "camera_query_param": camera_token_param(
@@ -1722,6 +2120,13 @@ class BambuddyClient:
             if not path or name in explicit:
                 continue
             self.discovered_paths[name] = path
+            # Recorded whether or not the path moved: a PrintFlow that has
+            # learned to read a control's parameters must pick them up on an
+            # instance whose paths were already right, which is every instance
+            # that worked before this.
+            inputs = (result or {}).get("inputs")
+            if name.startswith(CONTROL_ROLE_PREFIX) and isinstance(inputs, list):
+                self.control_fields[name[len(CONTROL_ROLE_PREFIX) :]] = inputs
             if self.paths.get(name) != path:
                 self.paths[name] = path
                 adopted[name] = path
@@ -2500,12 +2905,59 @@ class BambuddyClient:
         """
         return controls_in(self.paths)
 
-    async def run_control(self, printer_id: Any, action: str) -> Any:
+    def fields_for(self, action: str) -> list[dict[str, Any]]:
+        """What this control needs filling in before it can be sent."""
+        return list(self.control_fields.get(action) or [])
+
+    def control_call(
+        self, action: str, values: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+        """Turn what the operator chose into the call this build is expecting.
+
+        Returns the query string, the JSON body and whatever is still missing.
+        Values are checked against the document's own bounds rather than
+        clamped: a speed of 9 on a machine whose fastest is 4 is a mistake to
+        be told about, not one to silently turn into 4.
+        """
+        query: dict[str, Any] = {}
+        body: dict[str, Any] = {}
+        missing: list[str] = []
+        for field in self.fields_for(action):
+            name = str(field.get("name") or "")
+            if not name:
+                continue
+            given = values.get(name)
+            if given is None or given == "":
+                if field.get("default") is not None:
+                    value = field["default"]
+                elif field.get("required"):
+                    missing.append(name)
+                    continue
+                else:
+                    continue
+            else:
+                try:
+                    value = coerce_control_value(field, given)
+                except ValueError as exc:
+                    missing.append(f"{name} ({exc})")
+                    continue
+            (body if field.get("in") == "body" else query)[name] = value
+        return query, body, missing
+
+    async def run_control(
+        self, printer_id: Any, action: str, values: dict[str, Any] | None = None
+    ) -> Any:
         path = self.paths.get(control_role(action))
         if not path:
             raise IntegrationError(
                 PROVIDER_BAMBUDDY,
                 f"This Bambuddy does not offer a {action} control for a printer.",
+            )
+        query, body, missing = self.control_call(action, values or {})
+        if missing:
+            raise IntegrationError(
+                PROVIDER_BAMBUDDY,
+                f"This Bambuddy's {action} control needs {', '.join(missing)}.",
             )
         # No retries. Everything else PrintFlow asks Bambuddy for is a read, and
         # repeating a read costs nothing; this changes what a machine is doing.
@@ -2513,6 +2965,54 @@ class BambuddyClient:
         return await self._call(
             "POST",
             path.replace("{printer_id}", str(printer_id)),
+            params=query or None,
+            json=body or None,
+            retries=0,
+            expected=(200, 201, 202, 204),
+        )
+
+    def fault_endpoints(self) -> dict[str, str]:
+        """Which of the two fault endpoints this instance turned out to have."""
+        return {role: self.paths[role] for role in FAULT_ROLES if self.paths.get(role)}
+
+    async def clear_faults(self, printer_id: Any) -> Any:
+        """Tell the machine its complaints have been dealt with."""
+        path = self.paths.get("hms_clear")
+        if not path:
+            raise IntegrationError(
+                PROVIDER_BAMBUDDY,
+                "This Bambuddy does not offer a way to clear a printer's faults.",
+            )
+        return await self._call(
+            "POST",
+            path.replace("{printer_id}", str(printer_id)),
+            retries=0,
+            expected=(200, 201, 202, 204),
+        )
+
+    async def run_fault_action(
+        self, printer_id: Any, full_code: str, action: str, job_id: str | None = None
+    ) -> Any:
+        """Do what one fault suggested doing about itself.
+
+        The firmware matches these against the fault's own long code, which is
+        why the screen sends back what it was given rather than the short code
+        a person would read out: the short one is a truncation and the command
+        is silently ignored under it.
+        """
+        path = self.paths.get("hms_action")
+        if not path:
+            raise IntegrationError(
+                PROVIDER_BAMBUDDY,
+                "This Bambuddy does not offer a way to act on a printer's faults.",
+            )
+        body: dict[str, Any] = {"print_error": full_code, "action": action}
+        if job_id:
+            body["job_id"] = job_id
+        return await self._call(
+            "POST",
+            path.replace("{printer_id}", str(printer_id)),
+            json=body,
             retries=0,
             expected=(200, 201, 202, 204),
         )
@@ -2808,7 +3308,15 @@ async def ensure_filament(session: AsyncSession, client: BambuddyClient) -> bool
 # And again for controls. Bumped whenever the rules for recognising one change,
 # so a connection that was read under narrower rules is asked afresh rather than
 # keeping an answer that is no longer the whole of it.
-CONTROL_RULES = 1
+# Bumped whenever PrintFlow learns to read the document better, so that
+# connections made under the older rules look again instead of keeping what a
+# worse reading found. 2: controls behind /print/ and /ams/, and the parameters
+# each one takes.
+CONTROL_RULES = 2
+
+# The two fault endpoints, discovered alongside the controls and on the same
+# schedule — they answer the same question, "what can this build be told".
+FAULT_ROLES = ("hms_clear", "hms_action")
 
 
 async def ensure_controls(session: AsyncSession, client: BambuddyClient) -> dict[str, str]:
@@ -2824,27 +3332,38 @@ async def ensure_controls(session: AsyncSession, client: BambuddyClient) -> dict
     what it stated beside the connection, and ask again only when the rules
     change or somebody re-saves Settings.
     """
-    found = client.printer_controls()
-    if found:
-        return found
     payload = await credentials.load(session, PROVIDER_BAMBUDDY)
-    if payload is None:
-        return {}
-    if payload.get("controls_checked") == CONTROL_RULES:
-        return {}
-    spec = client.last_spec or await client.fetch_openapi()
+    if payload is None or payload.get("controls_checked") == CONTROL_RULES:
+        return client.printer_controls()
+
+    # Either nobody has ever asked this instance, or PrintFlow has since learned
+    # something it did not know when it last did. The second case is why this is
+    # a version rather than a "have we looked yet" flag, and why it is checked
+    # before what was found rather than after: a connection made against the
+    # older rules has controls stored, so an "already has some" short-circuit
+    # would leave it on them forever — which for every existing connection
+    # means permanently without Pause, Resume or Stop.
+    try:
+        spec = client.last_spec or await client.fetch_openapi()
+    except IntegrationError:
+        # The document could not be read. What was discovered before is still
+        # this instance's own answer, so it stands, and nothing is written down
+        # — the next refresh asks again.
+        return client.printer_controls()
     client.last_spec = spec
     discovered = spec.get("discovered") or {}
     adopted = client.adopt_discovered(
-        {role: result for role, result in discovered.items()
-         if role.startswith(CONTROL_ROLE_PREFIX)}
+        {
+            role: result
+            for role, result in discovered.items()
+            if role.startswith(CONTROL_ROLE_PREFIX) or role in FAULT_ROLES
+        }
     )
-    if adopted:
-        await remember_paths(session, adopted)
-        return client.printer_controls()
+    payload["discovered_paths"] = {**(payload.get("discovered_paths") or {}), **adopted}
+    payload["control_fields"] = client.control_fields
     payload["controls_checked"] = CONTROL_RULES
     await credentials.save(session, PROVIDER_BAMBUDDY, payload, mark_connected=False)
-    return {}
+    return client.printer_controls()
 
 
 async def camera_report(
