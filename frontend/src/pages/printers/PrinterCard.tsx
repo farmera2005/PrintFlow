@@ -12,11 +12,11 @@
  *  tells you nothing you did not already read off the word "idle", so they are
  *  shown while the machine is working and not otherwise.
  */
-import type { FarmPrinter, FarmSummary, QueueJob } from '../../lib/types'
+import type { FarmPrinter, QueueJob } from '../../lib/types'
 import { Badge, Card, cx } from '../../components/ui'
 import PrinterControls from './Controls'
 import { CameraView } from './Camera'
-import { FaultChip, FaultLine } from './Faults'
+import { FaultLine } from './Faults'
 import { Swatch, duration, lowSpool, machineState, spoolText, temperature } from './shared'
 
 export default function PrinterCard({
@@ -72,14 +72,14 @@ export default function PrinterCard({
         )}
         {printer.model ? <Badge>{printer.model}</Badge> : null}
         <Badge className={state.tone}>{state.label}</Badge>
-        <FaultChip faults={faults} />
       </div>
 
-      <CameraView printer={printer} tick={tick} onWatch={onWatch} onBlind={onBlind} />
+      {/* Directly under the name, above the picture. A fault is the reason
+          this page exists, and putting it below a photograph of the machine
+          buried the one thing on the card that was asking for somebody. */}
+      <FaultLine faults={faults} onOpen={printer.id === null ? null : onWatch} />
 
-      {/* Above everything else it could be doing, because a machine with a
-          fault on it is the one this page exists to find. */}
-      <FaultLine faults={faults} />
+      <CameraView printer={printer} tick={tick} onWatch={onWatch} onBlind={onBlind} />
 
       {/* An idle machine reports 0% because there is nothing on it, and a bar
           at zero reads as a print that has not started rather than as no print
@@ -172,82 +172,5 @@ export default function PrinterCard({
         )}
       </div>
     </Card>
-  )
-}
-
-/** The farm in one line, above the cards.
- *
- *  Standing in the shop the first question is not about any one machine: it is
- *  how much of the farm is working, how much of it is standing idle, and when
- *  the busy ones come free. That is three numbers and a time, and reading them
- *  off ten cards is work the page can do instead. */
-export function FarmSummaryStrip({ summary }: { summary: FarmSummary }) {
-  const free = duration(summary.busy_until_minutes)
-  // Every state the farm reported that is not one of the three named below —
-  // paused, failed, and whatever a build calls something PrintFlow has no word
-  // for. These are the ones worth walking over to, so they are not swallowed.
-  const others = Object.entries(summary.by_state)
-    .filter(([name]) => !['printing', 'idle', 'offline'].includes(name))
-    .sort((a, b) => b[1] - a[1])
-
-  return (
-    <Card className="flex flex-wrap items-center gap-x-6 gap-y-2 p-3">
-      <Stat label="Machines" value={summary.machines} />
-      <Stat label="Printing" value={summary.printing} tone="text-amber-700" />
-      <Stat label="Idle" value={summary.idle} tone="text-emerald-700" />
-      {summary.offline ? (
-        <Stat label="Offline" value={summary.offline} tone="text-ink-500" />
-      ) : null}
-      {others.map(([name, count]) => (
-        <Stat key={name} label={name} value={count} tone="text-sky-700" />
-      ))}
-      {/* The only number on this line that is about walking somewhere. */}
-      {summary.faulted ? (
-        <Stat
-          label={summary.faulted === 1 ? 'Needs you' : 'Need you'}
-          value={summary.faulted}
-          tone="text-red-700"
-        />
-      ) : null}
-      <div className="hidden h-8 w-px bg-ink-200 sm:block" />
-      <Stat
-        label="Plates open"
-        value={summary.plates_open}
-        note={summary.plates_waiting ? `${summary.plates_waiting} not on a machine` : null}
-      />
-      <Stat label="Units to make" value={summary.units_open} />
-      {summary.machines && !summary.printing && !summary.plates_open ? (
-        <p className="text-xs text-ink-500">Nothing outstanding.</p>
-      ) : null}
-      {free ? (
-        <div className="ml-auto text-xs text-ink-500">
-          Farm clear in {free.replace(' left', '')}
-        </div>
-      ) : null}
-    </Card>
-  )
-}
-
-function Stat({
-  label,
-  value,
-  tone,
-  note,
-}: {
-  label: string
-  value: number
-  tone?: string
-  note?: string | null
-}) {
-  return (
-    <div>
-      <p className={cx('text-lg font-semibold leading-none', tone ?? 'text-ink-900')}>
-        {value}
-      </p>
-      {/* Only the first letter: the named stats are written properly already,
-          and the ones from the farm's own vocabulary arrive lower-case. */}
-      <p className="mt-1 text-xs text-ink-500 first-letter:uppercase">{label}</p>
-      {note ? <p className="text-xs text-amber-700">{note}</p> : null}
-    </div>
   )
 }

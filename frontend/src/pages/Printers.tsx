@@ -12,9 +12,10 @@ import { api, errorMessage } from '../lib/api'
 import type { FarmOverview, QueueJob } from '../lib/types'
 import { Alert, Button, Card, EmptyState, Spinner } from '../components/ui'
 import RawReplies from '../components/RawReplies'
-import PrinterCard, { FarmSummaryStrip } from './printers/PrinterCard'
+import PrinterCard from './printers/PrinterCard'
 import PrinterDetail from './printers/PrinterDetail'
 import { WhyNoCameras } from './printers/Camera'
+import { FaultBanner } from './printers/Faults'
 import { Plate, QueueRow, UnplacedPlates } from './printers/Queue'
 import { FINISHED, REFRESH_MS } from './printers/shared'
 
@@ -132,32 +133,13 @@ export default function Printers() {
 
         {/* The one thing on this page worth interrupting for. A fault is not an
             error in PrintFlow — the screen is working perfectly — so it is not
-            an error banner; it is the shop floor asking for somebody, and it
-            names which machine so the answer is a walk rather than a search. */}
-        {faulted.length ? (
-          <Alert tone="warning">
-            {faulted.length === 1 ? (
-              <>
-                <span className="font-medium">
-                  {faulted[0].name ?? `Printer ${faulted[0].id}`}
-                </span>{' '}
-                reports a fault: {faulted[0].faults[0].description ?? faulted[0].faults[0].code}
-              </>
-            ) : (
-              <>
-                {faulted.length} machines report faults:{' '}
-                {faulted
-                  .map(
-                    (row) =>
-                      `${row.name ?? `Printer ${row.id}`} — ${
-                        row.faults[0].description ?? row.faults[0].code
-                      }`,
-                  )
-                  .join('; ')}
-              </>
-            )}
-          </Alert>
-        ) : null}
+            an error banner; it is the shop floor asking for somebody, and each
+            row opens the machine it names, so noticing and acting are one
+            gesture rather than a sentence to parse and a card to go and find. */}
+        <FaultBanner
+          machines={faulted}
+          onOpen={(printer) => setWatching(String(printer.id))}
+        />
 
         {!farm ? (
           <div className="flex justify-center py-10">
@@ -165,10 +147,6 @@ export default function Printers() {
           </div>
         ) : (
           <>
-            {farm.summary && farm.printers.length ? (
-              <FarmSummaryStrip summary={farm.summary} />
-            ) : null}
-
             {farm.printers.length === 0 ? (
               <EmptyState
                 title={farm.error ? 'The farm could not be read' : 'Bambuddy listed no printers'}

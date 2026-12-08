@@ -1252,13 +1252,12 @@ answers per order. Standing in the shop the question is nearly always the other
 one, *which machine should I be looking at*, and a list sorted by order cannot
 answer it however it is filtered.
 
-Above the cards, **the farm in one line**: how many machines there are, how many
-are printing, idle or offline, how many plates are outstanding and how many
-units those come to — and, where anything is running, when the farm comes clear.
-That last one is the *longest* job remaining, not the shortest: the farm is free
-when the last machine finishes, not the first. Any state PrintFlow has no word
-for is counted under its own name rather than swept into "unknown", because a
-machine that is calibrating or in error is exactly the one worth walking to.
+Nothing sits above the cards except a machine asking for somebody. There used to
+be a strip of farm totals there — printing, idle, offline, plates outstanding,
+when the farm comes clear — and it is gone: those numbers are a dashboard, and
+the cards underneath already say all of it in the form you act on. The page
+header keeps the two that place you (`3 machines · 1 offline`), and everything
+above the cards is now reserved for the one thing worth interrupting for.
 
 Each card answers one question — *is this the machine I should walk to* — and
 carries only what bears on it: online or not, what it is doing, how far through
@@ -1277,9 +1276,19 @@ rather than printed as one.
 
 ### What the machine says is wrong
 
-A machine with a fault says so three times over, loudest first: a line at the
-top of the page naming the machine and the fault, a count in the summary strip
-under **Needs you**, and a coloured band on that machine's own card.
+A machine with a fault says so in three places, at three distances. At the top
+of the page, one row per machine in trouble — the machine's name, what it says
+is wrong, and **Open**, which goes straight to that machine, so noticing and
+acting are one gesture rather than a sentence to parse and a card to go and
+find. On the card, directly under the machine's name and above its picture, the
+worst of its faults with the code underneath. On the machine's own page, the
+whole list.
+
+Severity is legible without reading it: a triangle for the two that stopped or
+paused a print, a circle for the one that is only telling you something, each in
+its own colour, the same three tones everywhere they appear. Colour alone would
+not do — a shop screen is read at a glance and across a room, and some of the
+people reading it cannot tell the red from the amber.
 
 The words are the firmware's, not PrintFlow's. Bambu machines report faults as
 HMS codes, and Bambuddy serves each one with its severity, the sentence Bambu
