@@ -137,12 +137,45 @@ export function Swatch({ spool, size = 'sm' }: { spool: FilamentSpool; size?: 's
   )
 }
 
-export function duration(minutes: number | null): string | null {
+/** A span of minutes as a person would say it: "22m", "1h 34m", "3h". */
+export function clock(minutes: number | null): string | null {
   if (minutes === null || minutes <= 0) return null
-  if (minutes < 60) return `${minutes} min left`
+  if (minutes < 60) return `${minutes}m`
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
-  return rest ? `${hours}h ${rest}m left` : `${hours}h left`
+  return rest ? `${hours}h ${rest}m` : `${hours}h`
+}
+
+export function duration(minutes: number | null): string | null {
+  const span = clock(minutes)
+  return span === null ? null : `${span} left`
+}
+
+/** The print that finishes soonest, and which machine it is on.
+ *
+ *  The *soonest*, not the last: this answers "how long have I got", which is
+ *  the question somebody walking away from the farm is asking. (The old farm
+ *  strip reported the opposite — when the last machine finishes — which
+ *  answers "when is everything done", a different question and a much longer
+ *  number.)
+ *
+ *  Only machines that are actually printing count. A paused machine has a
+ *  remaining time and is not going to reach it, and an idle one's leftover
+ *  reading is from a print that already ended. A machine printing without
+ *  saying how long it has left is simply not in the running — the answer is
+ *  then the soonest of the ones that did say, which is the most that can
+ *  honestly be claimed. */
+export function nextFinish(
+  printers: FarmPrinter[],
+): { minutes: number; printer: FarmPrinter } | null {
+  let soonest: { minutes: number; printer: FarmPrinter } | null = null
+  for (const printer of printers) {
+    if (machineState(printer).kind !== 'printing') continue
+    const minutes = printer.remaining_minutes
+    if (minutes === null || minutes <= 0) continue
+    if (soonest === null || minutes < soonest.minutes) soonest = { minutes, printer }
+  }
+  return soonest
 }
 
 /** The most serious thing wrong with a machine, or nothing. */

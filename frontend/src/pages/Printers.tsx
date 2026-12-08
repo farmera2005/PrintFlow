@@ -16,7 +16,7 @@ import PrinterCard from './printers/PrinterCard'
 import PrinterDetail from './printers/PrinterDetail'
 import { WhyNoCameras } from './printers/Camera'
 import { Plate, QueueRow, UnplacedPlates } from './printers/Queue'
-import { FINISHED, REFRESH_MS, tally } from './printers/shared'
+import { FINISHED, REFRESH_MS, clock, nextFinish, tally } from './printers/shared'
 
 /** How the farm stands, in the page header.
  *
@@ -39,6 +39,7 @@ import { FINISHED, REFRESH_MS, tally } from './printers/shared'
 function FarmTally({ printers }: { printers: FarmPrinter[] }) {
   const counts = tally(printers)
   const total = printers.length
+  const next = nextFinish(printers)
   return (
     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-ink-500">
       <Count n={total} label={total === 1 ? 'printer' : 'printers'} tone="text-ink-900" />
@@ -56,6 +57,25 @@ function FarmTally({ printers }: { printers: FarmPrinter[] }) {
           tone="text-sky-700"
           title="These machines are reachable but reported nothing PrintFlow could read as a state."
         />
+      ) : null}
+
+      {/* How long before a machine wants somebody. A time rather than a count,
+          so it is fenced off from the tally — and absent rather than dashed
+          when nothing is printing, because "no print is finishing" is what an
+          empty space already says and a "—" only makes you look twice. */}
+      {next ? (
+        <>
+          <span aria-hidden className="hidden h-3.5 w-px self-center bg-ink-200 sm:block" />
+          <span
+            className="whitespace-nowrap"
+            title={`${next.printer.name ?? `Printer ${next.printer.id}`} finishes first${
+              counts.printing > 1 ? ` of the ${counts.printing} printing` : ''
+            }`}
+          >
+            <span className="text-sm font-semibold text-sky-700">{clock(next.minutes)}</span>{' '}
+            <span>till the next one finishes</span>
+          </span>
+        </>
       ) : null}
     </div>
   )

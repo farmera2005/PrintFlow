@@ -1255,10 +1255,10 @@ answer it however it is filtered.
 **How the farm stands** is in the page header, on the title's own line:
 
 ```
-Printers   7 printers  1 printing  2 idle  1 paused  1 offline  1 failed
+Printers   7 printers  3 printing  1 idle  1 paused  1 offline  1 failed  │  28m till the next one finishes
 ```
 
-Four of those are always there — how many machines there are, and how many are
+Four counts are always there — how many machines there are, and how many are
 printing, free, or stopped half way. The rest appear only when they are not
 zero: offline, failed, and *not saying*, which is a machine that is reachable
 and reported nothing PrintFlow could read as a state. They are not in the
@@ -1266,6 +1266,20 @@ standing four because most farms never see them, and they cannot be left out
 altogether because a machine that is none of printing, idle or paused would
 make the numbers simply fail to add up — and a machine in trouble must not be
 invisible in the one line claiming to account for all of them.
+
+Past the divider, **how long before a machine wants somebody**: the soonest
+print to finish, and hovering it names the machine. The *soonest*, not the
+last — this answers "how long have I got", which is what the person walking
+away from the farm is asking. (The farm strip that used to live above the cards
+reported the opposite, when the *last* machine finishes, which answers "when is
+everything done" and is a much longer number.)
+
+Only machines actually printing count towards it. A paused machine has a
+remaining time and is not going to reach it, and an idle one's leftover reading
+is from a print that already ended. A machine printing without saying how long
+it has left is simply not in the running, so the figure is the soonest of the
+ones that did say — the most that can honestly be claimed. When nothing is
+printing there is nothing to say and the figure is absent rather than dashed.
 
 The counts come from the same rule the badge on each card uses, not from a
 separate total worked out elsewhere, so the header and the farm beneath it
