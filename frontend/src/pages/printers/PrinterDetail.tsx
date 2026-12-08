@@ -144,7 +144,7 @@ export default function PrinterDetail({
           )}
 
           {printer.progress !== null &&
-          (printer.progress > 0 || state.label === 'printing') ? (
+          (printer.progress > 0 || state.kind === 'printing') ? (
             <div>
               <div className="h-2 overflow-hidden rounded-full bg-ink-200">
                 <div

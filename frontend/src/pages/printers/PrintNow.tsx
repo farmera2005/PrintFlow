@@ -32,7 +32,7 @@ export default function PrintNow({
   const [copies, setCopies] = useState(1)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const busyNow = machineState(printer).label === 'printing'
+  const busyNow = machineState(printer).kind === 'printing'
 
   // One id for as long as this dialog is open, so pressing Print again after a
   // failure is the *same* request rather than a second one. The case that

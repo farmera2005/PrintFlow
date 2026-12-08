@@ -1252,16 +1252,36 @@ answers per order. Standing in the shop the question is nearly always the other
 one, *which machine should I be looking at*, and a list sorted by order cannot
 answer it however it is filtered.
 
-The cards are the first thing on the page. Nothing is stacked above them but
-PrintFlow's own troubles — a farm that could not be read, a machine that would
-not answer. There used to be a strip of farm totals up there (printing, idle,
-offline, plates outstanding, when the farm comes clear) and then a band
-summarising the machines with faults; both are gone. Totals are a dashboard the
-cards already spell out in the form you act on, and a summary of faults restates
-what the cards say in a second place that then has to agree with the first,
-pushing the farm itself down the screen to do it. The header keeps the two
-figures that place you — `3 machines · 1 offline` — and the rest of the page is
-the farm.
+**How the farm stands** is in the page header, on the title's own line:
+
+```
+Printers   7 printers  1 printing  2 idle  1 paused  1 offline  1 failed
+```
+
+Four of those are always there — how many machines there are, and how many are
+printing, free, or stopped half way. The rest appear only when they are not
+zero: offline, failed, and *not saying*, which is a machine that is reachable
+and reported nothing PrintFlow could read as a state. They are not in the
+standing four because most farms never see them, and they cannot be left out
+altogether because a machine that is none of printing, idle or paused would
+make the numbers simply fail to add up — and a machine in trouble must not be
+invisible in the one line claiming to account for all of them.
+
+The counts come from the same rule the badge on each card uses, not from a
+separate total worked out elsewhere, so the header and the farm beneath it
+cannot drift apart. That matters more than it sounds: a card badge says the
+build's own word, so a Bambu machine reporting `FINISH` reads *finished* on its
+card and is counted under *idle* here, which is the same fact told twice at
+different distances rather than two facts that have to be kept in step.
+
+Below the header, nothing is stacked above the cards but PrintFlow's own
+troubles — a farm that could not be read, a machine that would not answer.
+There used to be a full strip of farm totals up there, and later a band
+summarising the machines with faults; both are gone. Plates outstanding and
+when-the-farm-comes-clear are a dashboard the cards already spell out in the
+form you act on, and a summary of faults restates what the cards say in a
+second place that then has to agree with the first, pushing the farm itself
+down the screen to do it.
 
 Each card answers one question — *is this the machine I should walk to* — and
 carries only what bears on it: online or not, what it is doing, how far through

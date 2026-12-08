@@ -9,14 +9,76 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { api, errorMessage } from '../lib/api'
-import type { FarmOverview, QueueJob } from '../lib/types'
-import { Alert, Button, Card, EmptyState, Spinner } from '../components/ui'
+import type { FarmOverview, FarmPrinter, QueueJob } from '../lib/types'
+import { Alert, Button, Card, EmptyState, Spinner, cx } from '../components/ui'
 import RawReplies from '../components/RawReplies'
 import PrinterCard from './printers/PrinterCard'
 import PrinterDetail from './printers/PrinterDetail'
 import { WhyNoCameras } from './printers/Camera'
 import { Plate, QueueRow, UnplacedPlates } from './printers/Queue'
-import { FINISHED, REFRESH_MS } from './printers/shared'
+import { FINISHED, REFRESH_MS, tally } from './printers/shared'
+
+/** How the farm stands, in the page header.
+ *
+ *  Four numbers: how many machines there are, and how many of them are
+ *  printing, free, or stopped half way. Not a dashboard — a dashboard above
+ *  the cards is a band of totals that restates what the cards already say and
+ *  pushes the farm down the screen. This is the line you read before deciding
+ *  whether to look at the cards at all.
+ *
+ *  Counted from the same rule the badges on the cards use, so the header and
+ *  the farm under it cannot disagree.
+ *
+ *  Offline is not one of the four, but it appears when there is one: a machine
+ *  that is switched off is none of printing, idle or paused, so without it the
+ *  numbers would simply fail to add up. Anything else — failed, or a word this
+ *  build uses that PrintFlow has no name for — gets the same treatment, for
+ *  the same reason: a machine in trouble must not be invisible in the one line
+ *  that claims to account for all of them.
+ */
+function FarmTally({ printers }: { printers: FarmPrinter[] }) {
+  const counts = tally(printers)
+  const total = printers.length
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-xs text-ink-500">
+      <Count n={total} label={total === 1 ? 'printer' : 'printers'} tone="text-ink-900" />
+      <Count n={counts.printing} label="printing" tone="text-amber-700" />
+      <Count n={counts.idle} label="idle" tone="text-emerald-700" />
+      <Count n={counts.paused} label="paused" tone="text-orange-700" />
+      {counts.offline ? (
+        <Count n={counts.offline} label="offline" tone="text-ink-500" />
+      ) : null}
+      {counts.failed ? <Count n={counts.failed} label="failed" tone="text-red-700" /> : null}
+      {counts.unknown ? (
+        <Count
+          n={counts.unknown}
+          label="not saying"
+          tone="text-sky-700"
+          title="These machines are reachable but reported nothing PrintFlow could read as a state."
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function Count({
+  n,
+  label,
+  tone,
+  title,
+}: {
+  n: number
+  label: string
+  tone: string
+  title?: string
+}) {
+  return (
+    <span title={title} className="whitespace-nowrap">
+      <span className={cx('text-sm font-semibold', tone)}>{n}</span>{' '}
+      <span>{label}</span>
+    </span>
+  )
+}
 
 export default function Printers() {
   const [farm, setFarm] = useState<FarmOverview | null>(null)
@@ -87,19 +149,13 @@ export default function Printers() {
   )
   const pending = (farm?.plates ?? []).filter((job) => job.status === 'pending')
   const finished = (farm?.plates ?? []).filter((job) => FINISHED.includes(job.status))
-  const offline = (farm?.printers ?? []).filter((p) => p.online === false).length
 
   return (
     <div className="h-full overflow-y-auto p-3 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-4">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <h1 className="text-lg font-semibold text-ink-900">Printers</h1>
-          {farm ? (
-            <span className="text-xs text-ink-500">
-              {farm.printers.length} machine{farm.printers.length === 1 ? '' : 's'}
-              {offline ? ` · ${offline} offline` : ''}
-            </span>
-          ) : null}
+          {farm ? <FarmTally printers={farm.printers} /> : null}
           <div className="ml-auto flex gap-1.5">
             <Button size="sm" variant="ghost" onClick={load}>
               Refresh

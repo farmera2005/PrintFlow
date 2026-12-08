@@ -38,7 +38,7 @@ export default function PrinterCard({
 }) {
   const state = machineState(printer)
   const left = duration(printer.remaining_minutes)
-  const working = state.label === 'printing' || state.label === 'paused'
+  const working = state.kind === 'printing' || state.kind === 'paused'
   const nozzle = working ? temperature(printer.nozzle_temp, printer.nozzle_target) : null
   const bed = working ? temperature(printer.bed_temp, printer.bed_target) : null
   const faults = printer.faults ?? []
@@ -84,7 +84,7 @@ export default function PrinterCard({
       {/* An idle machine reports 0% because there is nothing on it, and a bar
           at zero reads as a print that has not started rather than as no print
           at all. So the bar belongs to a machine that is actually working. */}
-      {printer.progress !== null && (printer.progress > 0 || state.label === 'printing') ? (
+      {printer.progress !== null && (printer.progress > 0 || state.kind === 'printing') ? (
         <div>
           <div className="h-1.5 overflow-hidden rounded-full bg-ink-200">
             <div
