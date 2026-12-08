@@ -5,22 +5,25 @@
  *  on a card. The machine had said "the filament has run out in AMS slot 2"
  *  and had offered to be told to carry on.
  *
- *  Three shapes for three distances. At the top of the page, one row per
- *  machine in trouble, each a way into that machine — the farm's answer to
- *  "is anything waiting on me". On a card, the worst one in a couple of
- *  lines. On the machine's own page, the whole list, each with its code, the
- *  firmware's own sentence, and the actions the firmware suggested, which are
- *  buttons.
+ *  Two shapes, and both of them live on the machine. On its card, the worst
+ *  of its faults in a couple of lines, directly under its name. On its own
+ *  page, the whole list, each with its code, the firmware's own sentence, and
+ *  the actions the firmware suggested, which are buttons.
  *
- *  All three are built from the same tones and the same icon, so a colour
+ *  There is deliberately no summary of them at the top of the page. A band up
+ *  there restates what the cards already say, in a second place that then has
+ *  to agree with the first, and it pushes the farm down the screen to do it.
+ *  A fault belongs where the machine is.
+ *
+ *  Both shapes are built from the same tones and the same icon, so a colour
  *  means one thing wherever it turns up, and severity is legible without
  *  reading: a triangle is something stopped or paused, a circle is something
  *  to know about.
  */
 import { useState } from 'react'
 import { api, errorMessage } from '../../lib/api'
-import type { FarmPrinter, PrinterFault } from '../../lib/types'
-import { Alert, Button, Card, Spinner, cx } from '../../components/ui'
+import type { PrinterFault } from '../../lib/types'
+import { Alert, Button, Spinner, cx } from '../../components/ui'
 import { worstFault } from './shared'
 
 type Tone = {
@@ -97,83 +100,6 @@ function FaultIcon({ level, className }: { level: PrinterFault['level']; classNa
  *  code is always there and is what a person reads out to somebody else. */
 function sentence(fault: PrinterFault): string {
   return fault.description ?? `Code ${fault.code} — no description published for it.`
-}
-
-function machineName(printer: FarmPrinter): string {
-  return printer.name ?? `Printer ${printer.id}`
-}
-
-/** The top of the page: every machine waiting on somebody, and a way in.
- *
- *  A row per machine rather than one sentence listing them all. The old
- *  version read "2 machines report faults: Bench P1S — the filament…; Spare
- *  X1C — …", which is a paragraph to parse and then a card to go and find.
- *  Each row here opens that machine, so noticing and acting are the same
- *  gesture. */
-export function FaultBanner({
-  machines,
-  onOpen,
-}: {
-  machines: FarmPrinter[]
-  onOpen: (printer: FarmPrinter) => void
-}) {
-  if (!machines.length) return null
-  const level = worstFault(machines.flatMap((row) => row.faults))?.level ?? 'error'
-  const tone = TONES[level]
-
-  return (
-    <Card className={cx('overflow-hidden border-l-[3px] p-0', tone.rail)}>
-      <div className={cx('flex items-center gap-2 px-3 py-1.5', tone.tint)}>
-        <FaultIcon level={level} className={tone.icon} />
-        <h2 className="text-xs font-semibold uppercase tracking-wide text-ink-700">
-          {machines.length === 1 ? '1 machine needs you' : `${machines.length} machines need you`}
-        </h2>
-      </div>
-      <div className="divide-y divide-ink-100">
-        {machines.map((printer) => {
-          const worst = worstFault(printer.faults)
-          if (!worst) return null
-          const row = TONES[worst.level]
-          const rest = printer.faults.length - 1
-          return (
-            <button
-              key={String(printer.id ?? printer.name)}
-              type="button"
-              onClick={() => onOpen(printer)}
-              className={cx(
-                'group flex w-full items-start gap-2.5 px-3 py-2 text-left transition',
-                row.hover,
-              )}
-            >
-              <FaultIcon level={worst.level} className={cx('mt-0.5 sm:mt-0', row.icon)} />
-              {/* Stacked on a phone, one line on a screen wide enough for it.
-                  Truncating instead would cut off the half of the row that
-                  says what is actually wrong. */}
-              <span className="min-w-0 flex-1">
-                <span className="mr-1.5 block text-sm font-semibold text-ink-900 sm:inline">
-                  {machineName(printer)}
-                </span>
-                <span className="block text-sm text-ink-700 sm:inline">
-                  {sentence(worst)}
-                  {rest > 0 ? <span className="text-ink-500"> · {rest} more</span> : null}
-                </span>
-              </span>
-              <span className="flex shrink-0 items-center gap-0.5 self-center text-xs text-ink-500 group-hover:text-ink-900">
-                Open
-                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className="h-3.5 w-3.5">
-                  <path
-                    fillRule="evenodd"
-                    d="M7.3 4.3a1 1 0 0 1 1.4 0l5 5a1 1 0 0 1 0 1.4l-5 5a1 1 0 0 1-1.4-1.4L11.58 10 7.3 5.7a1 1 0 0 1 0-1.4Z"
-                    clipRule="evenodd"
-                  />
-                </svg>
-              </span>
-            </button>
-          )
-        })}
-      </div>
-    </Card>
-  )
 }
 
 /** The card's version: the worst one, and a way into the machine. */

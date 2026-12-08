@@ -15,7 +15,6 @@ import RawReplies from '../components/RawReplies'
 import PrinterCard from './printers/PrinterCard'
 import PrinterDetail from './printers/PrinterDetail'
 import { WhyNoCameras } from './printers/Camera'
-import { FaultBanner } from './printers/Faults'
 import { Plate, QueueRow, UnplacedPlates } from './printers/Queue'
 import { FINISHED, REFRESH_MS } from './printers/shared'
 
@@ -89,9 +88,6 @@ export default function Printers() {
   const pending = (farm?.plates ?? []).filter((job) => job.status === 'pending')
   const finished = (farm?.plates ?? []).filter((job) => FINISHED.includes(job.status))
   const offline = (farm?.printers ?? []).filter((p) => p.online === false).length
-  // Machines with something wrong with them, named rather than counted: the
-  // point of this line is to send somebody to a specific printer.
-  const faulted = (farm?.printers ?? []).filter((row) => (row.faults ?? []).length)
 
   return (
     <div className="h-full overflow-y-auto p-3 sm:p-6">
@@ -131,15 +127,9 @@ export default function Printers() {
           </Alert>
         ) : null}
 
-        {/* The one thing on this page worth interrupting for. A fault is not an
-            error in PrintFlow — the screen is working perfectly — so it is not
-            an error banner; it is the shop floor asking for somebody, and each
-            row opens the machine it names, so noticing and acting are one
-            gesture rather than a sentence to parse and a card to go and find. */}
-        <FaultBanner
-          machines={faulted}
-          onOpen={(printer) => setWatching(String(printer.id))}
-        />
+        {/* Nothing above the cards but PrintFlow's own troubles — a farm that
+            could not be read, a machine that would not answer. What a machine
+            says is wrong with *itself* is on its card, where the machine is. */}
 
         {!farm ? (
           <div className="flex justify-center py-10">

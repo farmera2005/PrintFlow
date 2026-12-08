@@ -1252,12 +1252,16 @@ answers per order. Standing in the shop the question is nearly always the other
 one, *which machine should I be looking at*, and a list sorted by order cannot
 answer it however it is filtered.
 
-Nothing sits above the cards except a machine asking for somebody. There used to
-be a strip of farm totals there — printing, idle, offline, plates outstanding,
-when the farm comes clear — and it is gone: those numbers are a dashboard, and
-the cards underneath already say all of it in the form you act on. The page
-header keeps the two that place you (`3 machines · 1 offline`), and everything
-above the cards is now reserved for the one thing worth interrupting for.
+The cards are the first thing on the page. Nothing is stacked above them but
+PrintFlow's own troubles — a farm that could not be read, a machine that would
+not answer. There used to be a strip of farm totals up there (printing, idle,
+offline, plates outstanding, when the farm comes clear) and then a band
+summarising the machines with faults; both are gone. Totals are a dashboard the
+cards already spell out in the form you act on, and a summary of faults restates
+what the cards say in a second place that then has to agree with the first,
+pushing the farm itself down the screen to do it. The header keeps the two
+figures that place you — `3 machines · 1 offline` — and the rest of the page is
+the farm.
 
 Each card answers one question — *is this the machine I should walk to* — and
 carries only what bears on it: online or not, what it is doing, how far through
@@ -1276,13 +1280,14 @@ rather than printed as one.
 
 ### What the machine says is wrong
 
-A machine with a fault says so in three places, at three distances. At the top
-of the page, one row per machine in trouble — the machine's name, what it says
-is wrong, and **Open**, which goes straight to that machine, so noticing and
-acting are one gesture rather than a sentence to parse and a card to go and
-find. On the card, directly under the machine's name and above its picture, the
-worst of its faults with the code underneath. On the machine's own page, the
-whole list.
+A fault shows where the machine is, in two places. On the card, directly under
+the machine's name and above its picture, the worst of its faults with the code
+underneath — pressing it opens that machine, so noticing and acting are one
+gesture. On the machine's own page, the whole list.
+
+There is no summary of them above the cards, deliberately. A band up there
+restates what the cards already say, in a second place that then has to agree
+with the first, and it pushes the farm down the screen to do it.
 
 Severity is legible without reading it: a triangle for the two that stopped or
 paused a print, a circle for the one that is only telling you something, each in
