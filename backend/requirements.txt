@@ -11,3 +11,7 @@ itsdangerous==2.2.0
 apscheduler==3.11.0
 python-multipart==0.0.32
 greenlet==3.1.1
+# QR codes, for the one screen that needs one: pointing a phone camera at a
+# base32 secret beats typing thirty-two characters into it. Pure Python with
+# no dependencies of its own.
+segno==1.6.6

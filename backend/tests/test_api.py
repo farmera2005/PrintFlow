@@ -46,7 +46,14 @@ class TestSetupAndAuth:
         )
         assert response.status_code == 200
         me = await client.get("/api/auth/me")
-        assert me.json() == {"authenticated": True, "username": "adam"}
+        assert me.json() == {
+            "authenticated": True,
+            "username": "adam",
+            # A new account has no second factor until somebody sets one up,
+            # and the Settings panel reads both of these off this call.
+            "two_factor": False,
+            "recovery_codes_left": 0,
+        }
 
     async def test_admin_endpoint_closes_after_the_first_account(self, client):
         await client.post(

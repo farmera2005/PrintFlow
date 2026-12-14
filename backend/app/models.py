@@ -201,15 +201,53 @@ ORDER_SOURCES = (SOURCE_ETSY, SOURCE_WIX, SOURCE_MANUAL)
 
 
 class User(Base):
-    """Single-admin local login. No roles, no multi-tenancy (§2)."""
+    """Somebody who can sign in. Several of them, all equal.
+
+    No roles, deliberately. Accounts exist so that each person has their own
+    login and their own second factor, and so that somebody leaving can be
+    removed — not to fence one off from another. A shop where everybody does
+    everything is not served by a permission system it has to maintain, and
+    the audit log already answers who did what.
+    """
 
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     username: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+
+    # The TOTP shared secret, encrypted at rest with the same key integration
+    # credentials use. It is a password-equivalent: anybody who reads it can
+    # produce this account's codes forever, which is the whole point of the
+    # second factor and the whole reason it does not sit here in the clear.
+    totp_secret: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # Set when the first correct code proves the phone and the server agree.
+    # Null means a secret was generated and enrolment was never finished, which
+    # is not the same as having a second factor.
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The last thirty-second step this account signed in with. A code is good
+    # for up to ninety seconds, so without this one read over a shoulder — or
+    # out of a proxy log — works a second time.
+    totp_last_counter: Mapped[int | None] = mapped_column(BigInteger)
+    # Single-use ways back in when the phone is at the bottom of a drain.
+    # Hashed, because they are passwords; a list of them in the clear would be
+    # a list of ways past the second factor.
+    recovery_codes: Mapped[list[str]] = mapped_column(
+        JsonType, nullable=False, default=list
+    )
+
+    # Bumped to sign this account out everywhere at once. The session cookie
+    # carries it, so a cookie minted before the bump stops being accepted —
+    # which is what makes changing a password, or having somebody else reset
+    # it, mean anything while a stolen cookie is still in its window.
+    session_epoch: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
+
+    @property
+    def two_factor(self) -> bool:
+        return self.totp_enabled_at is not None and bool(self.totp_secret)
 
 
 class AppSetting(Base):

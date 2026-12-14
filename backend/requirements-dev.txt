@@ -3,9 +3,11 @@ pytest==9.1.1
 pytest-asyncio==1.4.0
 aiosqlite==0.20.0
 respx==0.22.0
-# Reference implementations of the two web push specifications, used only
-# to check PrintFlow's own from outside: a round trip against our own code
-# would pass for any pair of functions that undo each other. Nothing in the
-# application imports these.
+# Other people's implementations of the specifications PrintFlow implements
+# itself, used only to check ours from outside. A round trip against our own
+# code would pass for any pair of functions that undo each other, and TOTP
+# that agrees with itself says nothing about what a phone will show. Nothing
+# in the application imports these.
 http-ece==1.2.2
 py-vapid==1.9.6
+pyotp==2.12.5

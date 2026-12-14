@@ -1722,6 +1722,127 @@ detail, verbatim, the same diagnostic the file picker carries and for the same
 reason. No two self-hosted builds spell a temperature the same way, and a blank
 card cannot be diagnosed from outside. It can be shown.
 
+## Accounts and signing in
+
+**Settings → Your account**, and **Settings → Accounts**.
+
+PrintFlow began as one admin with a password. It is now as many accounts as the
+shop needs, each with its own password and its own optional second factor.
+
+### Everybody is equal
+
+There are **no roles**, deliberately. Anyone who can sign in can do everything,
+including adding and removing accounts. Accounts exist so each person has their
+own login and their own two-factor, and so somebody leaving can be removed —
+not to fence one person off from another. A shop where everybody does
+everything is not served by a permission system it has to maintain, and the
+audit log already answers who did what.
+
+Which puts the whole weight on two rules, since there is no role to fall back
+on: PrintFlow will never let the last account be removed, and will never let
+you remove the account you are signed in as. The first shuts everybody out of
+their own shop with no way back short of a database client; the second has no
+reading that is not confusing.
+
+Two escape hatches for the ordinary disasters, both written to the audit log
+under the name of whoever used them:
+
+* **Set password** gives somebody a new one when they have forgotten theirs. It
+  signs that account out everywhere, so tell them the new one.
+* **Clear 2FA** takes the second factor off an account whose phone is gone, and
+  ends that account's sessions with it.
+
+**Clear 2FA is openly a hole**: anybody who can sign in can take anybody's
+second factor off, because everybody here is equal. Recovery codes are the
+first answer and this is the second, for the shop that lost the phone and the
+paper too. The screen says so rather than letting somebody discover it.
+
+Your own password and your own two-factor are not on that list — both live
+under **Your account**, where they can ask for your current password first.
+
+### Two-factor
+
+Optional, per account, and off until somebody turns it on. A six-digit code
+from an authenticator app — Google Authenticator, 1Password, Authy, a password
+manager — on top of the password. No account with anyone is needed: the app and
+PrintFlow agree because they are both looking at the clock.
+
+Setting it up is scan, type, done. The code proves the phone and the server
+agree **before** it is switched on — enabling first would lock out anybody
+whose camera would not focus. If it keeps failing, it is almost always the
+phone's clock: these codes *are* the time, and a phone a minute out shows the
+wrong ones.
+
+**Ten recovery codes** are handed over once, at that moment, and never again —
+they are stored hashed, like passwords, because that is what they are. Each
+works once, in place of a code from the app. They are what stops a dropped
+phone shutting a shop out of its own PrintFlow. Signing in with one says so and
+counts down what is left; **New recovery codes** replaces the set and retires
+the old one.
+
+Signing in becomes two steps, with a three-minute ticket between them rather
+than a half-made session cookie — a cookie meaning "password accepted, code
+outstanding" would have to be checked for incompleteness at every endpoint in
+the application, and the one place that forgot would be the whole second factor
+gone.
+
+A few things it refuses that are easy to get wrong:
+
+* **The same code twice.** A code stays arithmetically valid for up to ninety
+  seconds, so the step it belonged to is written down and refused thereafter —
+  otherwise anybody who read it over a shoulder has a minute to use it.
+* **A code from more than thirty seconds out.** One step either side, so a
+  drifting clock still works; wider is just more codes to guess.
+* **A ticket older than the password it was issued against.** Change the
+  password mid-sign-in and the ticket dies with it.
+* **Turning two-factor off with a session alone.** That asks for the password,
+  because a session cookie is what an attacker has if they have anything, and
+  taking the second factor off is exactly what they would do with it.
+
+### Guessing
+
+Sign-in attempts are now limited, which they were not before. That mattered
+less when a password was the only thing in the way — a good one is not
+guessable at any rate a network allows — but a TOTP code is six digits, and a
+million guesses at a few hundred a second is under an hour. A second factor
+that can be brute-forced is decoration.
+
+Eight wrong answers for one username within fifteen minutes and that username
+waits. The window slides, so somebody who mistyped twice gets back in without
+anybody intervening. Getting the password right does **not** refill the budget:
+otherwise anyone holding the password has a fresh eight codes whenever they
+like.
+
+It counts in memory rather than in the database — a failed guess should cost
+the attacker something and the defender nothing, and a write per attempt is a
+way to make the database the thing that falls over. A restart forgets
+everything, which is a real limit and the right trade against a lockout table
+somebody has to clear by hand. It is keyed on the username rather than the
+caller's address, because behind a tunnel every request arrives from the same
+handful of addresses and an address is not a person.
+
+### Sessions can now be ended
+
+The session cookie carries an epoch, and bumping it on an account stops every
+cookie issued before then. Changing a password, having one reset, or having
+two-factor cleared all bump it. Before this, "I changed my password" did
+nothing about whoever was already holding a session.
+
+### Where the secrets live
+
+The TOTP secret is encrypted at rest with the same key integration credentials
+use — anybody who can read it can produce that account's codes forever, which
+is the whole point of the second factor and the whole reason it is not sitting
+in the database in the clear. Recovery codes are bcrypt hashes. Passwords were
+already bcrypt and still are.
+
+RFC 6238 is implemented on the standard library rather than through a
+dependency, for the same reason web push is, and checked in the tests against
+`pyotp` — an implementation that agrees with itself says nothing about whether
+a phone will show the same six digits. The only new dependency is `segno`, pure
+Python with none of its own, which draws the enrolment QR; the alternative was
+asking somebody to type thirty-two base32 characters into a phone.
+
 ## Notifications
 
 **Being told when nobody is looking at the screen.** A print farm is the case
@@ -2527,7 +2648,8 @@ Two things worth knowing before you expose the app:
 - **Put Cloudflare Access in front of it.** A tunnel makes the login page
   reachable from the internet. An Access policy on the hostname means visitors
   authenticate at Cloudflare's edge before a request ever reaches PrintFlow.
-  PrintFlow's own single-admin login still applies underneath.
+  PrintFlow's own sign-in, and whatever two-factor the accounts carry, still
+  applies underneath.
 - Cloudflare terminates TLS at the edge and forwards over plain HTTP to port
   8000, which is why the tunnel points there rather than at 8443 — tunnelling to
   the self-signed port would only add a certificate for Cloudflare to distrust.
@@ -3036,8 +3158,8 @@ stand-in `cloudflared` to check it starts, restarts and stops cleanly), and web
 push — the encryption and the VAPID signature checked against Mozilla's
 `http_ece` and `py_vapid` rather than against PrintFlow's own idea of what it
 did, since a round trip against your own code passes for any pair of functions
-that undo each other. Those two are test-only; nothing in the application
-imports them.
+that undo each other. TOTP is checked against `pyotp` for the same reason. All
+three are test-only; nothing in the application imports them.
 
 `TEST_DATABASE_URL` overrides the test database.
 
@@ -3066,6 +3188,7 @@ frontend/src/          React + Vite + Tailwind SPA
 ## Not in v1
 
 No writes to any sales channel. In QuickBooks, only made-items sheets — no invoices, bills,
-journal entries or other accounting features. No multi-user roles.
+journal entries or other accounting features. No roles — every account can do
+every thing, which is a decision rather than an omission; see Accounts.
 No multi-level BOMs (a bundle may not contain a bundle — this is validated). No
 automatic label purchase. No filament or spool tracking — Bambuddy owns that.

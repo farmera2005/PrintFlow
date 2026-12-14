@@ -38,7 +38,10 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def issue_session(response: Response, user: User, request: Request | None = None) -> None:
-    token = _serializer().dumps({"uid": str(user.id)})
+    # The epoch rides along so the cookie can be invalidated without any
+    # server-side session store: bump it on the account and every cookie
+    # minted before now stops being accepted.
+    token = _serializer().dumps({"uid": str(user.id), "epoch": int(user.session_epoch or 0)})
     config = get_config()
     # Mark the cookie Secure whenever the session was established over HTTPS —
     # which is always the case through a Cloudflare tunnel. Doing it
@@ -75,7 +78,27 @@ async def current_user(
         uid = uuid.UUID(str(raw_uid))
     except (TypeError, ValueError):
         return None
-    return await session.get(User, uid)
+    user = await session.get(User, uid)
+    if user is None:
+        return None
+    # A cookie from before the account's last sign-everyone-out is not a
+    # session. Cookies issued before this existed carry no epoch and read as
+    # 0, which is what every account starts at — so the upgrade signs nobody
+    # out, and the first password change after it does.
+    if int(data.get("epoch") or 0) != int(user.session_epoch or 0):
+        return None
+    return user
+
+
+def sign_out_everywhere(user: User) -> None:
+    """Stop every cookie this account has already been given.
+
+    Called whenever the thing a cookie stands for has changed: the password it
+    was issued against, the second factor, or the account being taken over by
+    somebody resetting it. Without this, "I changed my password" does nothing
+    about whoever is already holding a session.
+    """
+    user.session_epoch = int(user.session_epoch or 0) + 1
 
 
 async def require_user(user: User | None = Depends(current_user)) -> User:

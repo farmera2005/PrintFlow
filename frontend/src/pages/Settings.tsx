@@ -5,6 +5,7 @@ import type { IntegrationStatus } from '../lib/types'
 import { PANELS } from '../components/IntegrationPanels'
 import SecurityPanel from '../components/SecurityPanel'
 import BackupPanel from '../components/BackupPanel'
+import { Accounts, YourAccount } from '../components/AccountSettings'
 import NotificationSettings from '../components/NotificationSettings'
 import OrderFlagSettings from '../components/OrderFlagSettings'
 import { Alert, Badge, Button, Card, Field, inputClass } from '../components/ui'
@@ -124,7 +125,9 @@ export default function Settings({ onChange }: { onChange: () => Promise<void> }
         <OrderFlagSettings />
 
         <IntervalsCard data={data} onSaved={load} />
-        <PasswordCard />
+        <YourAccount />
+
+        <Accounts />
 
         <Card className="p-4">
           <BackupPanel onRestored={onChange} />
@@ -247,67 +250,6 @@ function IntervalsCard({
       <div className="mt-3">
         <Button variant="primary" size="sm" onClick={save}>
           Save
-        </Button>
-      </div>
-    </Card>
-  )
-}
-
-function PasswordCard() {
-  const [current, setCurrent] = useState('')
-  const [next, setNext] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState(false)
-
-  const save = async () => {
-    setError(null)
-    try {
-      await api.post('/api/auth/password', {
-        current_password: current,
-        new_password: next,
-      })
-      setDone(true)
-      setCurrent('')
-      setNext('')
-    } catch (err) {
-      setError(errorMessage(err))
-    }
-  }
-
-  return (
-    <Card className="p-4">
-      <h2 className="text-sm font-semibold text-ink-900">Admin password</h2>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <Field label="Current password">
-          <input
-            className={inputClass}
-            type="password"
-            value={current}
-            onChange={(e) => setCurrent(e.target.value)}
-          />
-        </Field>
-        <Field label="New password" hint="At least 8 characters.">
-          <input
-            className={inputClass}
-            type="password"
-            value={next}
-            onChange={(e) => setNext(e.target.value)}
-          />
-        </Field>
-      </div>
-      {error ? (
-        <div className="mt-3">
-          <Alert tone="error">{error}</Alert>
-        </div>
-      ) : null}
-      {done ? (
-        <div className="mt-3">
-          <Alert tone="success">Password changed.</Alert>
-        </div>
-      ) : null}
-      <div className="mt-3">
-        <Button size="sm" onClick={save} disabled={!current || next.length < 8}>
-          Change password
         </Button>
       </div>
     </Card>
