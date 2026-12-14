@@ -1571,3 +1571,57 @@ class ProductionPriority(Base):
 
     product: Mapped[Product] = relationship(lazy="selectin")
     variation: Mapped[ProductVariation | None] = relationship(lazy="selectin")
+
+
+class PushSubscription(Base):
+    """One browser that has agreed to be told when something happens.
+
+    A device rather than a person. The browser generates a key pair when
+    somebody allows notifications and hands over the public half with an
+    endpoint at its own push service; everything PrintFlow sends to it is
+    encrypted to that key, so these three columns together *are* the device as
+    far as this application is concerned. There is nothing here to identify who
+    is holding it, and nothing that would let one of these be sent to by
+    anybody but this server.
+
+    The endpoint is unique because it already is: a push service mints one per
+    subscription, and a browser that re-subscribes after being revoked gets a
+    new one. So a device that signs up twice — two tabs, a reload mid-prompt —
+    updates its row rather than collecting duplicates and being notified twice.
+
+    `failures` is kept rather than deleting on the first bad reply. A push
+    service answering 500 because it is having a bad afternoon is not a phone
+    that has gone away, and a shop whose devices quietly unsubscribed
+    themselves during an outage would find out the next time a printer caught
+    fire. Only the two statuses that mean "this subscription is finished"
+    remove a row; everything else is counted and retried.
+    """
+
+    __tablename__ = "push_subscriptions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    endpoint: Mapped[str] = mapped_column(Text, nullable=False)
+    # The browser's public key and the shared secret, base64url as it sent
+    # them. Not secrets of ours — they are useless without the private key that
+    # never leaves the device — but they are what makes a message readable by
+    # one device only, so they are never logged or returned by the API.
+    p256dh: Mapped[str] = mapped_column(Text, nullable=False)
+    auth: Mapped[str] = mapped_column(Text, nullable=False)
+    # Something a person can recognise when deciding which row to remove —
+    # "Chrome on Windows", "Safari on iPhone". Worked out from the user agent
+    # at subscribe time, because an endpoint is forty characters of opaque id
+    # and a list of those is a list nobody can prune.
+    label: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+    # When this device was last sent to successfully, which is the only
+    # evidence that notifications are actually arriving anywhere.
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    __table_args__ = (
+        # Named to match the migration: the conftest builds the test schema
+        # from this metadata rather than by running the migrations, so a
+        # difference between the two is a difference the suite cannot see.
+        Index("uq_push_subscriptions_endpoint", "endpoint", unique=True),
+    )

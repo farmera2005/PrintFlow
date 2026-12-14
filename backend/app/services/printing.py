@@ -26,6 +26,7 @@ from ..models import (
     OrderLine,
     PrintFile,
     PrintJob,
+    Product,
     ProductionPriority,
     ProductVariation,
 )
@@ -398,12 +399,20 @@ async def reconcile(session: AsyncSession) -> dict[str, int]:
         .scalars()
         .all()
     )
-    stats = {
+    stats: dict[str, Any] = {
         "checked": len(open_jobs),
         "advanced": 0,
         "failed": 0,
         "done": 0,
         "stock_removed": 0,
+        # Which plates those were, for whoever wants to say so out loud. The
+        # counts above are for the sync log; a notification needs to name the
+        # thing and the machine, and this is the only moment either is known —
+        # a later pass would have to work out which of the finished plates
+        # finished *just now*, which is the question this loop is already
+        # answering.
+        "finished": [],
+        "failed_plates": [],
     }
     if not open_jobs:
         return stats
@@ -434,6 +443,7 @@ async def reconcile(session: AsyncSession) -> dict[str, int]:
                 job.completed_at = now
                 stats["done"] += 1
                 stats["advanced"] += 1
+                stats["finished"].append(await _plate_note(session, job))
                 touched_orders.add(await _order_id_for_job(session, job))
             continue
 
@@ -445,12 +455,18 @@ async def reconcile(session: AsyncSession) -> dict[str, int]:
             job.completed_at = now
             job.error = None
             stats["done"] += 1
+            stats["finished"].append(await _plate_note(session, job))
         elif new_status in (JOB_FAILED, JOB_CANCELLED):
             job.completed_at = now
             job.error = str(item.get("error") or f"Bambuddy reported {item.get('status')}")[
                 :2000
             ]
             stats["failed"] += 1
+            # Cancelled is left out on purpose: somebody pressed the button,
+            # and telling them what they just did is the kind of notification
+            # that teaches people to ignore the rest.
+            if new_status == JOB_FAILED:
+                stats["failed_plates"].append(await _plate_note(session, job))
         stats["advanced"] += 1
         touched_orders.add(await _order_id_for_job(session, job))
 
@@ -531,6 +547,24 @@ async def cancel_by_queue_id(session: AsyncSession, queue_id: int) -> PrintJob |
 async def _order_id_for_job(session: AsyncSession, job: PrintJob):
     line = await session.get(OrderLine, job.order_line_id)
     return line.order_id if line else None
+
+
+async def _plate_note(session: AsyncSession, job: PrintJob) -> dict[str, Any]:
+    """Enough to name a plate in one sentence somebody reads on a phone.
+
+    The product's name where there is one, because that is what the shop calls
+    the thing; the file otherwise, because that is at least what is on the
+    machine. The printer is its Bambuddy id here — turning that into "Workshop
+    H2D" needs the farm, and whoever is sending the notification is the one
+    holding it.
+    """
+    line = await session.get(OrderLine, job.order_line_id)
+    product = await session.get(Product, line.product_id) if line and line.product_id else None
+    return {
+        "name": (product.name if product else None) or job.file_label or "A plate",
+        "printer_id": job.printer_id,
+        "order_number": None,
+    }
 
 
 async def open_jobs_overview(session: AsyncSession) -> list[dict]:

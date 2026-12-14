@@ -588,7 +588,8 @@ async def _one_of_everything(db) -> dict[str, int]:
         PrintFile,
         ProductionPriority,
         ProductOptionItem,
-    ProductVariation,
+        ProductVariation,
+        PushSubscription,
         SyncLog,
         TlsCertificate,
         WixProductLink,
@@ -716,6 +717,18 @@ async def _one_of_everything(db) -> dict[str, int]:
             status="serviced",
             notes="Nozzle changed",
             actor="adam",
+        )
+    )
+    # A browser that agreed to be told when a print finishes or a machine
+    # faults. Worth carrying through a restore: losing it stops the shop being
+    # notified and nothing on any screen says so — they find out by missing
+    # something at two in the morning.
+    db.add(
+        PushSubscription(
+            endpoint="https://push.example.invalid/f/round-trip",
+            p256dh="BJ3xMhRnEXmnGxJLJdpBSSVJqXy0xrDRJMnnKQCfxOeL",
+            auth="dGhpcnRlZW4tYnl0ZXM",
+            label="Chrome on Windows",
         )
     )
     await db.commit()

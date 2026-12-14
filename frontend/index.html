@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0f172a" />
+    <!-- The manifest is what lets a phone add PrintFlow to its Home Screen,
+         and on an iPhone that is not a nicety: Safari will not deliver a push
+         notification to a site that has not been installed that way. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="PrintFlow" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>PrintFlow</title>
   </head>
   <body class="h-full">

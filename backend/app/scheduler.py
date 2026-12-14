@@ -14,6 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
 
 from .db import session_scope
+from .integrations import bambuddy as bambuddy_api
 from .integrations import etsy as etsy_api
 from .integrations import qbo as qbo_api
 from .integrations import wix as wix_api
@@ -31,6 +32,7 @@ from .services import (
     credentials,
     finance,
     intake,
+    notifications,
     printing,
     shipping,
     sync_log,
@@ -203,12 +205,66 @@ async def reconcile_bambuddy() -> dict[str, Any]:
                 await session.commit()
                 raise
             await credentials.mark_ok(session, PROVIDER_BAMBUDDY)
+            told = await _announce(session, stats)
             record.note(
                 f"dispatched {dispatched['dispatched']}, checked {stats['checked']}, "
                 f"advanced {stats['advanced']} ({stats['done']} done, {stats['failed']} failed)"
+                + (f", notified {told}" if told else "")
             )
             await session.commit()
-            return {**stats, **dispatched}
+            return {**stats, **dispatched, "notified": told}
+
+
+async def _announce(session, stats: dict[str, Any]) -> int:
+    """Say out loud what this poll found, where the shop asked to be told.
+
+    Folded into the Bambuddy job rather than given a schedule of its own: both
+    things worth announcing are things this job has just looked at, and a
+    second job would be a second set of calls at a machine that already
+    answered. Nothing here is allowed to fail the poll — the job's real work
+    is advancing plates and booking stock, and a push service having a bad
+    afternoon must not undo that.
+
+    Reading the farm costs a call per printer on a build that keeps its live
+    readings per machine, so it is only read when somebody is actually waiting
+    to hear about faults. A shop with notifications off pays nothing.
+    """
+    config = await notifications.settings(session)
+    if not config["enabled"]:
+        return 0
+
+    finished = list(stats.get("finished") or [])
+    failed = list(stats.get("failed_plates") or [])
+    wants_faults = bool(config.get(notifications.EVENT_TROUBLE))
+    if not (finished or failed or wants_faults):
+        return 0
+
+    printers: list[dict[str, Any]] = []
+    try:
+        client = await bambuddy_api.client_for(session)
+        printers = (await bambuddy_api.read_farm(session, client))["printers"]
+    except (IntegrationNotConfigured, IntegrationError) as exc:
+        # The farm could not be read. The plates that finished are still worth
+        # announcing — they are PrintFlow's own record and do not depend on
+        # it — they just lose the machine's name.
+        log.info("notifications: could not read the farm (%s)", exc)
+
+    told = 0
+    try:
+        if printers and wants_faults:
+            told += int((await notifications.check_machines(session, printers))["sent"])
+        if finished or failed:
+            names = {
+                str(row.get("id")): str(row.get("name") or "")
+                for row in printers
+                if row.get("id") is not None
+            }
+            for plate in [*finished, *failed]:
+                plate["printer"] = names.get(str(plate.get("printer_id"))) or None
+            told += int((await notifications.announce_prints(session, finished, failed))["sent"])
+    except Exception:  # noqa: BLE001 - never at the cost of the poll's real work
+        log.exception("notifications: could not send")
+    return told
 
 
 async def match_shipstation() -> dict[str, Any]:

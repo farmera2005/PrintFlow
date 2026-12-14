@@ -1722,6 +1722,99 @@ detail, verbatim, the same diagnostic the file picker carries and for the same
 reason. No two self-hosted builds spell a temperature the same way, and a blank
 card cannot be diagnosed from outside. It can be shown.
 
+## Notifications
+
+**Being told when nobody is looking at the screen.** A print farm is the case
+where a dashboard is not enough: the shop is shut, a nozzle clogs at nine in
+the evening, and the machine sits there heating an empty plate until somebody
+walks past in the morning. The Printers page says so perfectly — to nobody.
+
+Turned on per browser under **Settings → Notifications**, and off until you do.
+
+### What gets sent
+
+Two things, each switchable on its own:
+
+* **A print finishes.** The plate is done and the machine will not start the
+  next one until it is cleared.
+* **A machine faults, or a print fails.** The nozzle clogs, the filament runs
+  out, a plate comes off the queue unfinished. The words are the firmware's —
+  the same HMS sentence the Printers page shows — so the notification says
+  *The filament has run out* rather than a code.
+
+**Deliberately only those two.** Orders arriving, labels printing and syncs
+completing are on the board and in the sync log, because a notification that
+fires forty times a day is one people turn off, and the next thing they miss is
+the one that mattered. A plate *you* cancelled is not announced either: telling
+somebody what they just did is how a feed teaches people to ignore it.
+
+One notification per machine and per batch. Three faults on one printer in the
+same minute is one message that says so, and five plates finishing in one poll
+is one message naming them — both because five buzzes is one trip to the shop.
+
+A fault is a **state**, not an event: a clogged nozzle reports itself on every
+poll until somebody clears it. So PrintFlow remembers what it has already said
+and announces a fault once — again only if it clears and comes back. Turning
+notifications on does not replay the faults already standing.
+
+### Getting a device signed up
+
+Each browser signs itself up, so a phone has to open **Settings** once and
+press **Turn on for this browser**. The panel says what that browser's own
+answer was rather than claiming success, because this is the one feature whose
+working cannot be inferred from the screen it is configured on — five things
+have to be true and three of them are outside PrintFlow. **Send a test** is the
+only proof that counts.
+
+**On an iPhone or iPad**, add PrintFlow to the Home Screen first: Safari
+delivers notifications only to an installed app. Share → Add to Home Screen,
+then open it from the icon and turn them on there. That is also what the web
+app manifest is for, and it gets you an app icon on a shop-floor phone. On
+desktop Chrome, Edge, Firefox and Safari, and on Android, a tab is enough.
+
+A device that is blocked, unsupported or waiting to be installed says which,
+with the one sentence that fixes it — a browser that has been told "no" will
+never ask again, so that one can only be changed in its own site settings.
+
+### What this costs you in privacy
+
+The notification itself is **encrypted to the device** before it leaves
+PrintFlow (RFC 8291), with a key the browser generated and never shared with
+anyone else. Google, Mozilla or Apple relay the bytes according to which
+browser is subscribed and cannot read a word of them — they see that a message
+went to a subscription, not what it said or which printer it was about.
+
+PrintFlow signs each one with its own key pair (VAPID), generated on this
+instance the first time notifications are switched on and never sent anywhere.
+The push services require a contact address for whoever is sending; that is
+yours, set in the same panel, and if you leave it empty PrintFlow sends this
+instance's own public address rather than inventing one.
+
+Both specifications are implemented here on `cryptography`, which PrintFlow
+already depends on, rather than by adding a push library — every one of those
+brings a synchronous HTTP client into an application that is async throughout,
+and a self-hosted shop is the one who has to read each new dependency's
+security advisories. The tests check the encryption and the signature against
+Mozilla's own implementations rather than against PrintFlow's idea of what it
+did, because a round trip against your own code passes for any pair of
+functions that undo each other.
+
+### Where they come from
+
+The Bambuddy poll, which already runs every couple of minutes and already
+detects a plate finishing or failing. The fault check rides along with it
+rather than getting a schedule of its own, and the farm is only read when
+somebody is actually waiting to hear about faults — with notifications off,
+this costs nothing at all. Nothing in it can fail the poll: the job's real work
+is advancing plates and booking stock, and a push service having a bad
+afternoon must not undo that.
+
+The service worker does notifications and nothing else. It could also cache the
+application and serve it offline, and deliberately does not: PrintFlow is a
+window onto a database and a farm of machines, and a cached copy would show
+yesterday's orders with no sign that anything was stale — which ends with
+somebody printing a plate for an order cancelled an hour ago.
+
 ## Maintenance
 
 **The book of what has been done to each machine, and when.** A list of the
@@ -2859,7 +2952,7 @@ was.
 | -------------------------- | --------- | ---------------------------------------- |
 | Etsy receipt poll          | 5 min     | Intake pipeline runs inline after ingest |
 | Wix order poll             | 5 min     | Its own job, not a branch of Etsy's — the two channels must fail independently |
-| Bambuddy status reconcile  | 2 min     | Dispatches pending plates, advances jobs, and books the stock a finished print used — the one background write to your books, and switchable off |
+| Bambuddy status reconcile  | 2 min     | Dispatches pending plates, advances jobs, books the stock a finished print used — the one background write to your books, and switchable off — and raises the two notifications, which cost no extra calls while they are switched off |
 | ShipStation order match    | 10 min    | Only orders missing a ShipStation id; backs off because ShipStation's Etsy import can lag an hour |
 | QBO token refresh          | 5 min check | Refreshes at <10 min remaining         |
 
@@ -2937,9 +3030,14 @@ reservations, plate planning, dispatch, reconcile, assembly gate, failure and
 re-queue), the HTTP API including the setup wizard and label purchase, the
 integration clients (credential encryption, PKCE, retry/backoff, rate limiting,
 response parsing), the security bootstrap (secret-key generation and
-persistence, certificate generation and validation, the security endpoints), and
-the tunnel (command building, log parsing, and the supervisor driven against a
-stand-in `cloudflared` to check it starts, restarts and stops cleanly).
+persistence, certificate generation and validation, the security endpoints), the
+tunnel (command building, log parsing, and the supervisor driven against a
+stand-in `cloudflared` to check it starts, restarts and stops cleanly), and web
+push — the encryption and the VAPID signature checked against Mozilla's
+`http_ece` and `py_vapid` rather than against PrintFlow's own idea of what it
+did, since a round trip against your own code passes for any pair of functions
+that undo each other. Those two are test-only; nothing in the application
+imports them.
 
 `TEST_DATABASE_URL` overrides the test database.
 

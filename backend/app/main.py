@@ -21,6 +21,7 @@ from .routers import (
     integrations_router,
     calculator_router,
     maintenance_router,
+    notifications_router,
     manufacturing_router,
     orders_router,
     print_jobs_router,
@@ -93,6 +94,7 @@ app.include_router(orders_router.router)
 app.include_router(sales_router.router)
 app.include_router(print_jobs_router.router)
 app.include_router(printers_router.router)
+app.include_router(notifications_router.router)
 app.include_router(production_router.router)
 app.include_router(system_router.router)
 
